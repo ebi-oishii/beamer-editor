@@ -101,7 +101,7 @@ export interface RenderedDeck {
 /** ブラウザーを起動せずレンダラー自身が判定できる編集プレビューの診断。 */
 export interface PreviewDiagnostic {
   /** KaTeX 未対応や描画例外を区別する安定したコード。 */
-  code: "P001" | "P002" | "P003";
+  code: "P001" | "P002" | "P003" | "P004";
   severity: "error" | "info";
   message: string;
   /** 1 始まりのフレーム番号。文書全体に関わる場合は null。 */
@@ -712,7 +712,21 @@ class FrameRenderer {
           break;
         }
         case "colorText": {
-          const color = NAMED_COLORS[node.color] ?? node.color;
+          const supportedColor = Object.hasOwn(NAMED_COLORS, node.color)
+            ? NAMED_COLORS[node.color]
+            : undefined;
+          if (!supportedColor) {
+            this.diagnostics.push({
+              code: "P004",
+              severity: "info",
+              message: `TeX の色名 ${node.color} は HTML 編集プレビューで解決できません。CSS の代替表示があっても PDF で組版を確認してください`,
+              frame: this.currentFrame,
+              span: node.span,
+            });
+          }
+          // Preserve the browser fallback for custom CSS color names. It can be useful,
+          // but is not a reliable rendering of a TeX color definition.
+          const color = supportedColor ?? node.color;
           out += `<span style="color:${escapeHtml(color)}">${this.renderInlines(node.children)}</span>`;
           break;
         }

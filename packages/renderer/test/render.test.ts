@@ -49,6 +49,36 @@ describe("renderDeck: basic.slide.tex", () => {
 });
 
 describe("renderDeck preview diagnostics", () => {
+  it("reports TeX color names outside the supported preview map without changing the CSS fallback", () => {
+    const source = String.raw`\begin{document}
+\begin{frame}[label=colors]{Colors}\textcolor{red}{supported} \textcolor{ProjectInk}{custom}\end{frame}
+\end{document}`;
+    const customColor = String.raw`\textcolor{ProjectInk}{custom}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: "P004",
+        severity: "info",
+        frame: { number: 1, label: "colors" },
+        span: {
+          start: source.indexOf(customColor),
+          end: source.indexOf(customColor) + customColor.length,
+        },
+      }),
+    ]);
+    expect(deck.frames[0]?.html).toContain("color:#e74c3c");
+    expect(deck.frames[0]?.html).toContain("color:ProjectInk");
+  });
+
+  it("does not treat Object prototype names as supported colors", () => {
+    const source = String.raw`\begin{document}\begin{frame}\textcolor{constructor}{x}\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([expect.objectContaining({ code: "P004" })]);
+    expect(deck.frames[0]?.html).toContain("color:constructor");
+  });
+
   it("reports KaTeX red error output as an informational diagnostic with the math span", () => {
     const source = String.raw`\begin{document}\begin{frame}{Math}$\TeXOnlyCommand{x}$\end{frame}\end{document}`;
     const rendered = renderDeck(parseDeck(source));
