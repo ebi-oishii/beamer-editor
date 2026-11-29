@@ -11,6 +11,38 @@ const BEAMER_THEME_STY = /^beamer(?:color|font|inner|outer)?theme/i;
 const USE_PACKAGE_LINE =
   /^(\s*\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{)([^}]*)(\}.*)$/;
 
+// Ignore standalone, literal refcount diagnostics in the fragment copy.
+// Evaluating the same lookup in a hook that affects typesetting must still
+// reach the guard below. Match the whole line, allowing a trailing comment.
+const HOOK_SPACE = String.raw`[ \t]*(?:\r?\n[ \t]*)?`;
+const REFERENCE_LOG_HOOK = [
+  String.raw`^[ \t]*\\AtBeginDocument`,
+  String.raw`\{`,
+  String.raw`\\ifnum`,
+  String.raw`\\get(?:page)?refnumber`,
+  String.raw`\{[-A-Za-z0-9:._]+\}`,
+  "[<>=]",
+  String.raw`[+-]?\d+`,
+  String.raw`(?:\\relax${HOOK_SPACE})?\\typeout`,
+  String.raw`\{[ A-Za-z0-9.,:!?-]*\}`,
+  String.raw`\\fi`,
+  String.raw`\}[ \t]*(?=%|\r?$)`,
+].join(HOOK_SPACE);
+const PREAMBLE_TOKEN = new RegExp(
+  String.raw`(?<referenceLog>${REFERENCE_LOG_HOOK})|%[^\r\n]*|\\[A-Za-z@]+|\\[^\r\n]|[{}]`,
+  "gm",
+);
+
+function omitDiagnosticReferenceHooks(preamble: string): string {
+  let depth = 0;
+  return preamble.replace(PREAMBLE_TOKEN, (token, referenceLog: string | undefined) => {
+    if (referenceLog !== undefined && depth === 0) return token.replace(/[^\r\n]/g, " ");
+    if (token === "{") depth += 1;
+    if (token === "}") depth -= 1;
+    return token;
+  });
+}
+
 function isBeamerThemePackage(name: string): boolean {
   const base = name.replaceAll("\\", "/").split("/").pop() ?? name;
   return BEAMER_THEME_STY.test(base);
@@ -122,7 +154,7 @@ export function buildFragmentDocument(
   preamble: string,
   mode: FragmentMode = "raw",
 ): string {
-  const kept = preamble
+  const kept = omitDiagnosticReferenceHooks(preamble)
     .split(/\r?\n/)
     .map(keepPreambleLine)
     .filter((line): line is string => line !== null)
@@ -153,7 +185,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 9;
+export const FRAGMENT_DOCUMENT_VERSION = 10;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;

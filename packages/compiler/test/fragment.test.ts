@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import { buildFragmentDocument, fragmentDependencies } from "../src/fragment.js";
 import { compileFragment, type ProcessRunner } from "../src/index.js";
 
+const REFERENCE_LOG_HOOK = String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{Label available}\fi}`;
+
 describe("buildFragmentDocument", () => {
   it("records dimensions and baseline for inline math and loads TikZ only once", () => {
     const math = buildFragmentDocument("\\phaseFormula", "", "inline-math");
@@ -84,6 +86,31 @@ describe("buildFragmentDocument", () => {
     );
     expect(doc).toContain("\\usepackage{tikz,xcolor}");
     expect(doc).not.toContain("beamertheme");
+  });
+
+  it("drops only a literal reference availability typeout at document start", () => {
+    const pageDiagnostic = String.raw`\AtBeginDocument{
+  \ifnum \getpagerefnumber{eq:a} = -1
+    \typeout{Page unavailable}
+  \fi
+} % Page check`;
+    const retained = [
+      String.raw`\AtBeginDocument{\ifnum\getrefnumber{\labelName}>0\relax\typeout{Dynamic label}\fi}`,
+      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\def\saved{yes}\fi}`,
+      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{With else}\else\typeout{Missing}\fi}`,
+      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{\message}\fi}`,
+    ];
+    const nested = String.raw`\newcommand{\hookDefinition}{
+${REFERENCE_LOG_HOOK}
+}`;
+    const doc = buildFragmentDocument(
+      "x",
+      [REFERENCE_LOG_HOOK, pageDiagnostic, nested, ...retained].join("\n"),
+    );
+    expect(doc.match(/Label available/g)).toHaveLength(1);
+    expect(doc).toContain(nested);
+    expect(doc).not.toContain("Page unavailable");
+    for (const hook of retained) expect(doc).toContain(hook);
   });
 });
 
@@ -196,6 +223,31 @@ ${setup}
         "figure",
       );
       expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
+    },
+  );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
+    ["inline-math", "x+1", String.raw`\showEqA`],
+    [
+      "figure",
+      String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
+      String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+    ],
+  ] as const)(
+    "keeps independent %s fragments with reference logging while rejecting dependent ones",
+    async (mode, independent, dependent) => {
+      const preamble = String.raw`\usepackage{refcount}
+${REFERENCE_LOG_HOOK}
+\AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}
+\newcommand{\showEqA}{\text{Equation \refValue}}`;
+      const document = buildFragmentDocument(independent, preamble, mode);
+      expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
+      await expect(
+        compileFragment({ document: buildFragmentDocument(dependent, preamble, mode) }),
+      ).rejects.toMatchObject({
+        code: "E_COMPILE",
+        message: expect.stringContaining("A document reference or counter requires the full deck"),
+      });
     },
   );
 
