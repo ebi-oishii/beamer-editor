@@ -1785,7 +1785,15 @@ export async function compileFragment(
     try {
       compileResult = await runner.run(
         tectonic,
-        ["-X", "compile", "--keep-logs", "--outdir", tempDirectory, inputPath],
+        [
+          "-X",
+          "compile",
+          ...(request.cwd ? ["-Z", `search-path=${resolve(request.cwd)}`] : []),
+          "--keep-logs",
+          "--outdir",
+          tempDirectory,
+          inputPath,
+        ],
         compileRunnerOptions(request.cwd ?? tempDirectory, signal, timeoutMs),
       );
     } catch (error) {

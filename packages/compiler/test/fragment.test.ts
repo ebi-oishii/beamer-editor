@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,8 @@ import { buildFragmentDocument, fragmentDependencies } from "../src/fragment.js"
 import { compileFragment, type ProcessRunner } from "../src/index.js";
 
 const REFERENCE_LOG_HOOK = String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{Label available}\fi}`;
+const DIRECT_REFERENCE_LOG_HOOK = String.raw`\AddToHook{begindocument}{\ifnum\getrefnumber{eq:a}>0\relax\typeout{Label available}\fi}`;
+const LABELED_DIRECT_REFERENCE_LOG_HOOK = String.raw`\AddToHook{begindocument}[reference-log]{\ifnum\getrefnumber{eq:a}>0\relax\typeout{Label available}\fi}`;
 
 describe("buildFragmentDocument", () => {
   it("records dimensions and baseline for inline math and loads TikZ only once", () => {
@@ -39,7 +41,7 @@ describe("buildFragmentDocument", () => {
     expect(doc).toContain("\\renewcommand{\\familydefault}{\\sfdefault}");
     expect(doc).toContain("\\usepackage{tikz}");
     expect(doc).toContain("\\newcommand{\\code}[1]{\\texttt{#1}}");
-    expect(doc).toContain("\\cs_set_eq:NN \\AtBeginDocument \\deck_preview_register_begin:n");
+    expect(doc).toContain("\\cs_set_eq:NN \\AddToHook \\deckPreviewRegisterHook");
     expect(doc).toContain("\\begin{document}\n\\begin{tikzpicture}\\draw (0,0);\\end{tikzpicture}");
   });
 
@@ -90,12 +92,10 @@ describe("buildFragmentDocument", () => {
   it("installs the fragment hook filter before preamble loading and restores the original before document start", () => {
     const preamble = String.raw`\usepackage{reference-log}`;
     const document = buildFragmentDocument("x", preamble);
-    const install = document.indexOf(
-      String.raw`\cs_set_eq:NN \AtBeginDocument \deck_preview_register_begin:n`,
-    );
+    const install = document.indexOf(String.raw`\cs_set_eq:NN \AddToHook \deckPreviewRegisterHook`);
     const load = document.indexOf(preamble);
     const restore = document.indexOf(
-      String.raw`\cs_set_eq:NN \AtBeginDocument \deck_preview_original_at_begin:n`,
+      String.raw`\cs_set_eq:NN \AddToHook \deckPreviewOriginalAddToHook`,
     );
     const begin = document.indexOf(String.raw`\begin{document}`);
     expect(install).toBeGreaterThan(0);
@@ -217,8 +217,21 @@ ${setup}
     },
   );
 
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
+    "forwards labeled non-log begin and non-begindocument hooks",
+    async () => {
+      const document = buildFragmentDocument(
+        String.raw`\text{\fragmentBefore\fragmentDocument}`,
+        String.raw`\AddToHook{begindocument/before}[fragment-before]{\def\fragmentBefore{Before}}
+\AddToHook{env/document/begin}[fragment-document]{\def\fragmentDocument{Document}}`,
+        "inline-math",
+      );
+      expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
+    },
+  );
+
   it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
-    { label: "direct comparison", hook: REFERENCE_LOG_HOOK, packaged: false },
+    { label: "AtBeginDocument", hook: REFERENCE_LOG_HOOK, packaged: false },
     {
       label: "reversed comparison",
       hook: String.raw`\AtBeginDocument{\ifnum0<\getrefnumber{eq:a}\relax\typeout{Available}\fi}`,
@@ -232,50 +245,65 @@ ${setup}
 }`,
       packaged: false,
     },
-    { label: "hook registered by a package", hook: REFERENCE_LOG_HOOK, packaged: true },
+    {
+      label: "unlabeled direct AddToHook",
+      hook: DIRECT_REFERENCE_LOG_HOOK,
+      packaged: false,
+    },
+    {
+      label: "labeled direct AddToHook",
+      hook: LABELED_DIRECT_REFERENCE_LOG_HOOK,
+      packaged: false,
+    },
+    {
+      label: "hook registered by a deck-relative package",
+      hook: LABELED_DIRECT_REFERENCE_LOG_HOOK,
+      packaged: true,
+    },
   ])(
     "keeps independently typeset fragments with $label",
     async ({ hook, packaged }) => {
       const preamble = String.raw`${packaged ? "\\usepackage{reference-log}" : `\\usepackage{refcount}\n${hook}`}
 \AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}
 \newcommand{\showEqA}{\text{Equation \refValue}}`;
-      const dependencies = packaged
-        ? {
-            async temporaryDirectory() {
-              const directory = await mkdtemp(join(tmpdir(), "beamer-refcount-package-"));
-              await writeFile(
-                join(directory, "reference-log.sty"),
-                String.raw`\ProvidesPackage{reference-log}
+      const deckDirectory = packaged
+        ? await mkdtemp(join(tmpdir(), "beamer-refcount-package-"))
+        : undefined;
+      try {
+        if (deckDirectory) {
+          await writeFile(
+            join(deckDirectory, "reference-log.sty"),
+            String.raw`\ProvidesPackage{reference-log}
 \RequirePackage{refcount}
 ${hook}`,
-              );
-              return directory;
-            },
-          }
-        : undefined;
-      for (const [mode, independent, dependent] of [
-        ["inline-math", "x+1", String.raw`\showEqA`],
-        [
-          "figure",
-          String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
-          String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
-        ],
-      ] as const) {
-        const document = buildFragmentDocument(independent, preamble, mode);
-        expect(await compileFragment({ document }, dependencies)).toMatchObject({
-          pdf: expect.any(Uint8Array),
-        });
-        await expect(
-          compileFragment(
-            { document: buildFragmentDocument(dependent, preamble, mode) },
-            dependencies,
-          ),
-        ).rejects.toMatchObject({
-          code: "E_COMPILE",
-          message: expect.stringContaining(
-            "A document reference or counter requires the full deck",
-          ),
-        });
+          );
+        }
+        for (const [mode, independent, dependent] of [
+          ["inline-math", "x+1", String.raw`\showEqA`],
+          [
+            "figure",
+            String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
+            String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+          ],
+        ] as const) {
+          const document = buildFragmentDocument(independent, preamble, mode);
+          expect(await compileFragment({ document, cwd: deckDirectory })).toMatchObject({
+            pdf: expect.any(Uint8Array),
+          });
+          await expect(
+            compileFragment({
+              document: buildFragmentDocument(dependent, preamble, mode),
+              cwd: deckDirectory,
+            }),
+          ).rejects.toMatchObject({
+            code: "E_COMPILE",
+            message: expect.stringContaining(
+              "A document reference or counter requires the full deck",
+            ),
+          });
+        }
+      } finally {
+        if (deckDirectory) await rm(deckDirectory, { recursive: true, force: true });
       }
     },
     20_000,
@@ -412,8 +440,15 @@ describe("compileFragment", () => {
     expect(compile?.cwd).toBe("/deck");
     expect(compile?.restartTimeoutOn?.("note: downloading standalone.cls")).toBe(true);
     expect(calls[0]?.restartTimeoutOn).toBeUndefined();
-    expect(compile?.args.slice(1, 5)).toEqual(["compile", "--keep-logs", "--outdir", temps[0]]);
-    expect(compile?.args[5]).toBe(join(temps[0] as string, "fragment.tex"));
+    expect(compile?.args.slice(1, 7)).toEqual([
+      "compile",
+      "-Z",
+      "search-path=/deck",
+      "--keep-logs",
+      "--outdir",
+      temps[0],
+    ]);
+    expect(compile?.args[7]).toBe(join(temps[0] as string, "fragment.tex"));
     await expect(readFile(join(temps[0] as string, "fragment.tex"))).rejects.toMatchObject({
       code: "ENOENT",
     });

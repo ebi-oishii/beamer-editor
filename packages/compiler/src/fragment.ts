@@ -13,10 +13,12 @@ const USE_PACKAGE_LINE =
 
 // The copied preamble can register diagnostic-only refcount hooks directly or
 // through a local .sty. Let LaTeX tokenize the hook before deciding whether it
-// is safe to omit. Source-level matching would depend on comments and files.
-// All other hooks remain registered and reach the early reference guard.
+// is safe to omit. `\AtBeginDocument` delegates to `\AddToHook`, so wrapping
+// the latter covers both registration APIs without source-level matching (and
+// its comment/file-location differences). All other hooks remain registered
+// and reach the early reference guard.
 const FRAGMENT_REFERENCE_LOG_FILTER = String.raw`\ExplSyntaxOn
-\cs_new_eq:NN \deck_preview_original_at_begin:n \AtBeginDocument
+\NewCommandCopy \deckPreviewOriginalAddToHook \AddToHook
 \regex_const:Nn \c_deck_preview_reference_log_regex
   {
     \A \s* \c{ifnum} \s*
@@ -33,17 +35,28 @@ const FRAGMENT_REFERENCE_LOG_FILTER = String.raw`\ExplSyntaxOn
     (?: \c{else} \s* \c{typeout} \s* \cB\{ \c[LOS] [-\ A-Za-z0-9.,:!?]* \cE\} \s* )?
     \c{fi} \s* \Z
   }
-\cs_new_protected:Npn \deck_preview_register_begin:n #1
+\cs_new_protected:Npn \deck_preview_forward_hook:nnn #1#2#3
   {
-    \regex_match:NnF \c_deck_preview_reference_log_regex {#1}
-      { \deck_preview_original_at_begin:n {#1} }
+    \IfNoValueTF {#2}
+      { \deckPreviewOriginalAddToHook{#1}{#3} }
+      { \deckPreviewOriginalAddToHook{#1}[#2]{#3} }
   }
-\cs_set_eq:NN \AtBeginDocument \deck_preview_register_begin:n
+\NewDocumentCommand \deckPreviewRegisterHook { m o +m }
+  {
+    \str_if_eq:nnTF {#1} {begindocument}
+      {
+        \regex_match:NnTF \c_deck_preview_reference_log_regex {#3}
+          { }
+          { \deck_preview_forward_hook:nnn {#1} {#2} {#3} }
+      }
+      { \deck_preview_forward_hook:nnn {#1} {#2} {#3} }
+  }
+\cs_set_eq:NN \AddToHook \deckPreviewRegisterHook
 \ExplSyntaxOff`;
 
-const RESTORE_AT_BEGIN_DOCUMENT = String.raw`\ExplSyntaxOn
-\cs_if_eq:NNT \AtBeginDocument \deck_preview_register_begin:n
-  { \cs_set_eq:NN \AtBeginDocument \deck_preview_original_at_begin:n }
+const RESTORE_ADD_TO_HOOK = String.raw`\ExplSyntaxOn
+\cs_if_eq:NNT \AddToHook \deckPreviewRegisterHook
+  { \cs_set_eq:NN \AddToHook \deckPreviewOriginalAddToHook }
 \ExplSyntaxOff`;
 
 function isBeamerThemePackage(name: string): boolean {
@@ -176,7 +189,7 @@ export function buildFragmentDocument(
     "\\renewcommand{\\familydefault}{\\sfdefault}",
     kept,
     needsTikz ? "\\usepackage{tikz}" : "",
-    RESTORE_AT_BEGIN_DOCUMENT,
+    RESTORE_ADD_TO_HOOK,
     "\\begin{document}",
     fragmentBody(body, mode),
     "\\end{document}",
@@ -190,7 +203,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 12;
+export const FRAGMENT_DOCUMENT_VERSION = 13;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;
