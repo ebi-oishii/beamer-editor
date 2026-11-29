@@ -18,7 +18,8 @@ const dispose = mountPreview(
     jumpToSource() {},
     notifyActiveFrame() {},
     moveCanvasElement() {},
-    layoutChecked(_version, _assets, findings) {
+    layoutChecked(_version, _assets, findings, complete = true) {
+      if (!complete) return;
       const result = document.createElement("pre");
       result.id = "layout-result";
       result.textContent = JSON.stringify(findings);

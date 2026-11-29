@@ -46,7 +46,7 @@ it("distinguishes image decode, overflow, missing editables and successful frame
       : vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(img, "naturalWidth", { value: bad ? 0 : 20 });
   }
-  const findings = await inspectPreviewLayout(root, deck);
+  const { findings } = await inspectPreviewLayout(root, deck);
   expect(findings).toEqual([
     {
       frame: 2,
@@ -81,7 +81,37 @@ it.each([0.5, 1, 2])("measures logical overflow at scale %s", async (scale) => {
     vi.spyOn(paragraph, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
   };
   setRight(301);
-  expect(await inspectPreviewLayout(root, deck)).toEqual([]);
+  expect((await inspectPreviewLayout(root, deck)).findings).toEqual([]);
   setRight(303);
-  expect(await inspectPreviewLayout(root, deck)).toEqual([{ frame: 1, code: "B002" }]);
+  expect((await inspectPreviewLayout(root, deck)).findings).toEqual([{ frame: 1, code: "B002" }]);
+});
+
+it("keeps a slow image pending, then clears it when its decode succeeds", async () => {
+  vi.useFakeTimers();
+  const deck = renderEditingPreview(
+    String.raw`\begin{document}\begin{frame}\includegraphics{slow.png}\end{frame}\end{document}`,
+  ).deck;
+  const root = document.createElement("div");
+  root.innerHTML = `<div class="slide-card"><div class="slide-scale">${deck.frames[0]?.html}</div></div>`;
+  const image = root.querySelector<HTMLImageElement>("img");
+  if (!image) throw new Error("Missing image");
+  let resolveDecode: (() => void) | undefined;
+  image.decode = vi.fn(() => new Promise<void>((resolve) => (resolveDecode = resolve)));
+  Object.defineProperty(image, "naturalWidth", { value: 20 });
+  const settled = vi.fn();
+  try {
+    const first = inspectPreviewLayout(root, deck, settled);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toEqual({ findings: [], imagesPending: true });
+    expect(settled).not.toHaveBeenCalled();
+
+    resolveDecode?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledOnce();
+
+    image.decode = vi.fn().mockResolvedValue(undefined);
+    expect(await inspectPreviewLayout(root, deck)).toEqual({ findings: [], imagesPending: false });
+  } finally {
+    vi.useRealTimers();
+  }
 });

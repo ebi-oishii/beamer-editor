@@ -221,11 +221,87 @@ it("restarts browser inspection when Edit becomes visible with the same deck", a
     await act(async () => showEdit(true));
     expect(pending).toHaveLength(1);
     await act(async () => pending.shift()?.());
-    expect(layoutChecked).toHaveBeenCalledExactlyOnceWith(7, 0, [{ code: "B001", frame: 1 }]);
+    expect(layoutChecked).toHaveBeenCalledExactlyOnceWith(7, 0, [{ code: "B001", frame: 1 }], true);
   } finally {
     act(() => unmount());
     container.remove();
     vi.unstubAllGlobals();
+    if (originalDecode) Object.defineProperty(prototype, "decode", originalDecode);
+    else Reflect.deleteProperty(prototype, "decode");
+  }
+});
+
+it.each([
+  "resolves",
+  "rejects",
+] as const)("reruns a timed-out image inspection when its decode %s", async (outcome) => {
+  vi.useFakeTimers();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const base = fakeHost();
+  const layoutChecked = vi.fn();
+  const host: ShellHost = { ...base, layoutChecked };
+  const [frame] = DECK.frames;
+  if (!frame) throw new Error("Missing frame");
+  const deck: RenderedDeck = {
+    ...DECK,
+    frames: [
+      {
+        ...frame,
+        html: '<div class="slide"><div class="slide-body"><img src="slow.png"></div></div>',
+      },
+    ],
+  };
+  const prototype = HTMLImageElement.prototype;
+  const originalDecode = Object.getOwnPropertyDescriptor(prototype, "decode");
+  let settleFirstDecode: (() => void) | undefined;
+  let decodes = 0;
+  Object.defineProperty(prototype, "decode", {
+    configurable: true,
+    value: () => {
+      decodes += 1;
+      if (decodes === 1)
+        return new Promise<void>((resolve, reject) => {
+          settleFirstDecode = () => {
+            if (outcome === "resolves") resolve();
+            else reject(new Error("late decode failure"));
+          };
+        });
+      return outcome === "resolves"
+        ? Promise.resolve()
+        : Promise.reject(new Error("late decode failure"));
+    },
+  });
+  vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+    paint(0);
+    return 0;
+  });
+  let unmount = () => {};
+  try {
+    act(() => {
+      unmount = mountPreview(container, host);
+    });
+    await act(async () => base.push(deck, 7));
+    const image = container.querySelector("img");
+    if (!image) throw new Error("Missing image");
+    Object.defineProperty(image, "naturalWidth", { value: 20 });
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(layoutChecked).toHaveBeenLastCalledWith(7, 0, [], false);
+
+    settleFirstDecode?.();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(layoutChecked).toHaveBeenLastCalledWith(
+      7,
+      0,
+      outcome === "resolves" ? [] : [{ code: "B001", frame: 1 }],
+      true,
+    );
+    expect(layoutChecked).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
     if (originalDecode) Object.defineProperty(prototype, "decode", originalDecode);
     else Reflect.deleteProperty(prototype, "decode");
   }

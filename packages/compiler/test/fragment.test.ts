@@ -136,6 +136,23 @@ describe("figure fragment integration", () => {
   );
 
   it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
+    "requires the full document when an indirect refcount macro reads a label",
+    async () => {
+      const document = buildFragmentDocument(
+        String.raw`\showEqA`,
+        String.raw`\usepackage{refcount}
+\newcommand{\refValue}{\getrefnumber{eq:a}}
+\newcommand{\showEqA}{\text{Equation \refValue}}`,
+        "inline-math",
+      );
+      await expect(compileFragment({ document })).rejects.toMatchObject({
+        code: "E_COMPILE",
+        message: expect.stringContaining("部分コンパイルに失敗"),
+      });
+    },
+  );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
     "keeps a 3cm figure fragment at its natural PDF width",
     async () => {
       const result = await compileFragment({

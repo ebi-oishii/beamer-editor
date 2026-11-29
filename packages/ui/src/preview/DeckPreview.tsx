@@ -31,6 +31,7 @@ export function DeckPreview({
   const [assetGeneration, setAssetGeneration] = useState(0);
   const latestLayoutVisibility = useRef({ visible: true });
   const [layoutVisibility, setLayoutVisibility] = useState(latestLayoutVisibility.current);
+  const [layoutRetry, setLayoutRetry] = useState(0);
   const [editableFrameIndexes, setEditableFrameIndexes] = useState<number[]>([]);
   const [restoredNav] = useState(() => host.loadNavState?.());
   // 生ブロックの部分コンパイル画像(#81)。ホストから届いた PDF を画像にして箱にはめ込む。
@@ -280,9 +281,12 @@ export function DeckPreview({
       !preview.closest("[hidden]");
     const paint = requestAnimationFrame(() => {
       if (!canReport()) return;
-      void inspectPreviewLayout(preview, deck).then(
-        (findings) => {
-          if (canReport()) host.layoutChecked?.(version, assetGeneration, findings);
+      const retryAfterImage = () => {
+        if (canReport()) setLayoutRetry((retry) => retry + 1);
+      };
+      void inspectPreviewLayout(preview, deck, retryAfterImage).then(
+        ({ findings, imagesPending }) => {
+          if (canReport()) host.layoutChecked?.(version, assetGeneration, findings, !imagesPending);
         },
         () => {
           // A hidden or replaced webview will be inspected again on its next render.
@@ -299,6 +303,7 @@ export function DeckPreview({
     version,
     assetGeneration,
     layoutVisibility,
+    layoutRetry,
     rawImagesVersion,
     state.step,
     state.current,

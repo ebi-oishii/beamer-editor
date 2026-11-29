@@ -72,23 +72,31 @@ function firstOverflow(slide: HTMLElement, frame: RenderedFrame): HTMLElement | 
   });
 }
 
-async function failedImage(image: HTMLImageElement): Promise<boolean> {
-  const decode = image.decode();
-  return within(
-    decode.then(
-      () => image.naturalWidth === 0,
-      () => true,
-    ),
-    IMAGE_TIMEOUT_MS,
-    true,
+async function imageFailure(
+  image: HTMLImageElement,
+  onLateImageSettled: (() => void) | undefined,
+): Promise<{ failed: boolean; pending: boolean }> {
+  const decoded = image.decode().then(
+    () => image.naturalWidth === 0,
+    () => true,
   );
+  const pending = Symbol("pending");
+  const result = await within<boolean | typeof pending>(decoded, IMAGE_TIMEOUT_MS, pending);
+  if (result !== pending) return { failed: result, pending: false };
+  void decoded.then(onLateImageSettled, onLateImageSettled);
+  // A timeout means the browser has not decided yet. A later inspection
+  // reports B001 if decoding ultimately rejects or yields no pixels.
+  return { failed: false, pending: true };
 }
+
+export type LayoutInspection = { findings: LayoutFinding[]; imagesPending: boolean };
 
 /** Inspect the mounted editing UI after font layout and image decoding. */
 export async function inspectPreviewLayout(
   root: HTMLElement,
   deck: RenderedDeck,
-): Promise<LayoutFinding[]> {
+  onLateImageSettled?: () => void,
+): Promise<LayoutInspection> {
   const fonts = root.ownerDocument.fonts;
   if (fonts)
     await within(
@@ -104,25 +112,35 @@ export async function inspectPreviewLayout(
         code: LayoutCode,
         loc: Pick<LayoutFinding, "elementId" | "expandedSpan" | "decoration"> = {},
       ): LayoutFinding => ({ code, frame: frame.index, ...loc });
-      if (!slide) return [finding("B003")];
+      if (!slide) return { findings: [finding("B003")], imagesPending: false };
       const images = [...slide.querySelectorAll("img")];
-      const failed = await Promise.all(images.map(failedImage));
+      const imageFailures = await Promise.all(
+        images.map((image) => imageFailure(image, onLateImageSettled)),
+      );
       const items = new Set(
         [...slide.querySelectorAll<HTMLElement>("[data-canvas-element-id]")].map(
           (element) => element.dataset.canvasElementId,
         ),
       );
       const overflow = firstOverflow(slide, frame);
-      return [
-        ...images.flatMap((image, i) => (failed[i] ? [finding("B001", location(image))] : [])),
-        ...(overflow ? [finding("B002", location(overflow))] : []),
-        ...(frame.canvasElements ?? []).flatMap((element) =>
-          element.editable && !items.has(element.id)
-            ? [finding("B003", { elementId: element.id })]
-            : [],
-        ),
-      ];
+      return {
+        findings: [
+          ...images.flatMap((image, i) =>
+            imageFailures[i]?.failed ? [finding("B001", location(image))] : [],
+          ),
+          ...(overflow ? [finding("B002", location(overflow))] : []),
+          ...(frame.canvasElements ?? []).flatMap((element) =>
+            element.editable && !items.has(element.id)
+              ? [finding("B003", { elementId: element.id })]
+              : [],
+          ),
+        ],
+        imagesPending: imageFailures.some(({ pending }) => pending),
+      };
     }),
   );
-  return results.flat();
+  return {
+    findings: results.flatMap(({ findings }) => findings),
+    imagesPending: results.some(({ imagesPending }) => imagesPending),
+  };
 }

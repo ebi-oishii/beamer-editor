@@ -69,7 +69,13 @@ export interface ShellHost {
   openPdfForFrame?(frameIndex: number, version: number): void;
   /** Edit tab visibility changes, independently of document or asset updates. */
   onLayoutVisibilityChanged?(listener: (visible: boolean) => void): () => void;
-  layoutChecked?(version: number, assetGeneration: number, findings: LayoutFinding[]): void;
+  /** complete is false while a slow image decode remains pending. */
+  layoutChecked?(
+    version: number,
+    assetGeneration: number,
+    findings: LayoutFinding[],
+    complete?: boolean,
+  ): void;
   /** 前回のナビ状態(パネル再表示時の復元用)。無ければ undefined。 */
   loadNavState?(): NavState | undefined;
   /** ナビ状態の保存。current / step 以外を渡さない。 */

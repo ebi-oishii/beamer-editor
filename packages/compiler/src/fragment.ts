@@ -46,7 +46,7 @@ export type FragmentMode = "raw" | "figure" | "inline-math" | "display-math";
 const MATH_COUNTER_GUARDS = [
   "\\begingroup",
   "\\makeatletter",
-  "\\def\\deckPreviewCounterRequired{\\PackageError{beamer-editor}{A document counter requires the full deck}{Open PDF confirmation to view this expression.}}",
+  "\\def\\deckPreviewCounterRequired{\\PackageError{beamer-editor}{A document reference or counter requires the full deck}{Open PDF confirmation to view this expression.}}",
   ...[
     "arabic",
     "roman",
@@ -67,6 +67,15 @@ const MATH_COUNTER_GUARDS = [
   "\\def\\@elt#1{\\expandafter\\let\\csname the#1\\endcsname\\deckPreviewCounterRequired}",
   "\\cl@@ckpt",
   "\\let\\@elt\\deckPreviewSavedElt",
+  // refcount reads absent labels as zero without a warning. Intercept its
+  // getters when the copied preamble has loaded the package, including macros.
+  "\\@ifpackageloaded{refcount}{%",
+  "\\let\\getrefnumber\\deckPreviewCounterRequired",
+  "\\let\\getpagerefnumber\\deckPreviewCounterRequired",
+  "\\let\\getrefbykeydefault\\deckPreviewCounterRequired",
+  "\\let\\IfRefUndefinedExpandable\\deckPreviewCounterRequired",
+  "\\let\\IfRefUndefinedBabel\\deckPreviewCounterRequired",
+  "}{}",
   "\\makeatother",
 ];
 
@@ -130,7 +139,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 7;
+export const FRAGMENT_DOCUMENT_VERSION = 8;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;
