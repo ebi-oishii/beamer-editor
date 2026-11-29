@@ -145,6 +145,12 @@ it.each([
     if (status === "failed") act(() => onFragment?.("fragment", { error: "Unresolved reference" }));
     const button = container.querySelector<HTMLButtonElement>(".raw-pdf");
     if (!button) throw new Error("Missing PDF button");
+    button.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      button.dispatchEvent(enter);
+    });
+    expect(enter.defaultPrevented).toBe(false);
     act(() => button.click());
     expect(openPdfForFrame).toHaveBeenLastCalledWith(0, 1);
     act(() =>
@@ -156,6 +162,72 @@ it.each([
   } finally {
     act(() => unmount());
     container.remove();
+  }
+});
+
+it("restarts browser inspection when Edit becomes visible with the same deck", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const base = fakeHost();
+  const layoutChecked = vi.fn();
+  let onVisibilityChanged: ((visible: boolean) => void) | undefined;
+  const host: ShellHost = {
+    ...base,
+    layoutChecked,
+    onLayoutVisibilityChanged(listener) {
+      onVisibilityChanged = listener;
+      return () => {
+        onVisibilityChanged = undefined;
+      };
+    },
+  };
+  const [frame] = DECK.frames;
+  if (!frame) throw new Error("Missing frame");
+  const deck: RenderedDeck = {
+    ...DECK,
+    frames: [
+      {
+        ...frame,
+        html: '<div class="slide"><div class="slide-body"><img src="test.png"></div></div>',
+      },
+    ],
+  };
+
+  const prototype = HTMLImageElement.prototype;
+  const originalDecode = Object.getOwnPropertyDescriptor(prototype, "decode");
+  const pending: (() => void)[] = [];
+  Object.defineProperty(prototype, "decode", {
+    configurable: true,
+    value: () => new Promise<void>((_, reject) => pending.push(() => reject(new Error("decode")))),
+  });
+  vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+    paint(0);
+    return 0;
+  });
+  let unmount = () => {};
+  const showEdit = (visible: boolean) => {
+    container.hidden = !visible;
+    onVisibilityChanged?.(visible);
+  };
+  try {
+    act(() => {
+      unmount = mountPreview(container, host);
+    });
+    await act(async () => base.push(deck, 7));
+    expect(pending).toHaveLength(1);
+    act(() => showEdit(false));
+    await act(async () => pending.shift()?.());
+    expect(layoutChecked).not.toHaveBeenCalled();
+    await act(async () => showEdit(true));
+    expect(pending).toHaveLength(1);
+    await act(async () => pending.shift()?.());
+    expect(layoutChecked).toHaveBeenCalledExactlyOnceWith(7, 0, [{ code: "B001", frame: 1 }]);
+  } finally {
+    act(() => unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    if (originalDecode) Object.defineProperty(prototype, "decode", originalDecode);
+    else Reflect.deleteProperty(prototype, "decode");
   }
 });
 

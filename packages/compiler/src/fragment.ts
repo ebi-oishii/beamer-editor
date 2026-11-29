@@ -41,20 +41,53 @@ function keepPreambleLine(line: string): string | null {
  */
 export type FragmentMode = "raw" | "figure" | "inline-math" | "display-math";
 
+// Run after the copied preamble, so an indirect macro is checked when it
+// actually reads the counter. The group ends before standalone ships the page.
+const MATH_COUNTER_GUARDS = [
+  "\\begingroup",
+  "\\makeatletter",
+  "\\def\\deckPreviewCounterRequired{\\PackageError{beamer-editor}{A document counter requires the full deck}{Open PDF confirmation to view this expression.}}",
+  ...[
+    "arabic",
+    "roman",
+    "Roman",
+    "alph",
+    "Alph",
+    "fnsymbol",
+    "value",
+    "@arabic",
+    "@roman",
+    "@Roman",
+    "@alph",
+    "@Alph",
+    "@fnsymbol",
+  ].map((command) => `\\let\\${command}\\deckPreviewCounterRequired`),
+  // Include the formatted forms of custom LaTeX counters defined by the deck.
+  "\\let\\deckPreviewSavedElt\\@elt",
+  "\\def\\@elt#1{\\expandafter\\let\\csname the#1\\endcsname\\deckPreviewCounterRequired}",
+  "\\cl@@ckpt",
+  "\\let\\@elt\\deckPreviewSavedElt",
+  "\\makeatother",
+];
+
 function fragmentBody(body: string, mode: FragmentMode): string {
   const tex = body.trim();
   switch (mode) {
     case "inline-math":
       return [
+        ...MATH_COUNTER_GUARDS,
         "\\newsavebox{\\deckPreviewMathBox}",
         `\\sbox{\\deckPreviewMathBox}{\\(${tex}\n\\)}`,
         "\\special{pdf:docinfo << /Subject (DeckEditorInlineMath " +
           "\\number\\wd\\deckPreviewMathBox\\space\\number\\ht\\deckPreviewMathBox\\space" +
           "\\number\\dp\\deckPreviewMathBox) >>}",
         "\\noindent\\usebox{\\deckPreviewMathBox}",
+        "\\endgroup",
       ].join("\n");
     case "display-math":
-      return `\\noindent\\(\\displaystyle ${tex}\n\\)`;
+      return [...MATH_COUNTER_GUARDS, `\\noindent\\(\\displaystyle ${tex}\n\\)`, "\\endgroup"].join(
+        "\n",
+      );
     case "figure":
       return `\\begin{varwidth}{\\maxdimen}\n${tex}\n\\end{varwidth}`;
     default:
@@ -97,7 +130,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 6;
+export const FRAGMENT_DOCUMENT_VERSION = 7;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;

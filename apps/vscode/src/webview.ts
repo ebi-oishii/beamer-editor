@@ -30,6 +30,7 @@ document.documentElement.dataset.beamerEditor = "preview";
 const api = acquireVsCodeApi();
 const container = document.getElementById("app");
 const listeners = new Set<(message: ExtensionToWebview) => void>();
+const layoutVisibilityListeners = new Set<(visible: boolean) => void>();
 const pendingHtml = new Map<string, ExtensionToWebview>();
 const dispatch = (message: ExtensionToWebview) => {
   for (const listener of listeners) listener(message);
@@ -340,6 +341,7 @@ function installPdfConfirmation(app: HTMLElement) {
   };
   const showTab = (tab: "edit" | "pdf") => {
     if (tab === "edit") jumpTarget = undefined;
+    const visibilityChanged = app.hidden !== (tab === "pdf");
     app.hidden = tab === "pdf";
     pane.hidden = tab === "edit";
     updateFrameJump();
@@ -379,6 +381,9 @@ function installPdfConfirmation(app: HTMLElement) {
     } else {
       for (const message of pendingHtml.values()) dispatch(message);
       pendingHtml.clear();
+    }
+    if (visibilityChanged) {
+      for (const listener of layoutVisibilityListeners) listener(tab === "edit");
     }
   };
   const renderPage = async (requested: number, artifactId = currentArtifactId) => {
@@ -589,6 +594,13 @@ if (container) {
     ...host,
     rasterizePdf,
     ...(openPdfForFrame ? { openPdfForFrame } : {}),
+    onLayoutVisibilityChanged: (listener) => {
+      layoutVisibilityListeners.add(listener);
+      listener(!container.hidden);
+      return () => {
+        layoutVisibilityListeners.delete(listener);
+      };
+    },
     layoutChecked: (version, assetGeneration, findings) =>
       transport.post({ type: "layoutChecked", version, assetGeneration, findings }),
   });

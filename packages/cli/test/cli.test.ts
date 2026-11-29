@@ -357,6 +357,7 @@ describe("deck preview-check", () => {
           ...["layout", "image-load", "overflow", "editable-elements"].map((name) => ({
             name,
             status: "unavailable",
+            scope: "html-without-fragments",
           })),
         ],
         diagnostics: [],
@@ -390,7 +391,9 @@ describe("deck preview-check", () => {
       expect(inspectSavedPreview).toHaveBeenCalledOnce();
       expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
         frames: [{ number: 3, label: "overflow" }],
-        checks: expect.arrayContaining([{ name: "editable-elements", status: "completed" }]),
+        checks: expect.arrayContaining([
+          { name: "editable-elements", status: "completed", scope: "html-without-fragments" },
+        ]),
         diagnostics: [
           {
             code: "B003",
@@ -400,6 +403,48 @@ describe("deck preview-check", () => {
           },
         ],
       });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("reports the browser scope when independent math has yet to be typeset", async () => {
+    const source = await fixture(
+      "preview-fragment-width.tex",
+      String.raw`%% preamble-extra:begin
+\newcommand{\wideRule}{\rule{600pt}{1pt}}
+%% preamble-extra:end
+\begin{document}
+\begin{frame}{Standalone width}
+See $\wideRule$.
+\end{frame}
+\end{document}`,
+    );
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async (
+      _input,
+      deck,
+    ) => {
+      expect(deck.rawBlocks).toMatchObject([{ mode: "inline-math", tex: "\\wideRule" }]);
+      return { status: "completed", findings: [] };
+    };
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["preview-check", source.path, "--layout", "--json"], { inspectSavedPreview }),
+      ).toBe(EXIT_CODE.success);
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+        checks: expect.arrayContaining([
+          { name: "overflow", status: "completed", scope: "html-without-fragments" },
+        ]),
+        diagnostics: [{ code: "P001" }],
+      });
+      stdout.mockClear();
+      expect(await run(["preview-check", source.path, "--layout"], { inspectSavedPreview })).toBe(
+        EXIT_CODE.success,
+      );
+      expect(stdout.mock.calls.map(([value]) => String(value)).join("")).toContain(
+        "ブラウザー検査の対象は部分コンパイル画像を差し込む前の HTML です。",
+      );
     } finally {
       stdout.mockRestore();
     }
@@ -503,7 +548,9 @@ describe("deck preview-check", () => {
         expect(clean.status, clean.stderr || clean.stdout).toBe(EXIT_CODE.success);
         expect(JSON.parse(clean.stdout)).toMatchObject({
           frames: [{ number: 1, label: "clean" }],
-          checks: expect.arrayContaining([{ name: "layout", status: "completed" }]),
+          checks: expect.arrayContaining([
+            { name: "layout", status: "completed", scope: "html-without-fragments" },
+          ]),
           diagnostics: [],
         });
       } finally {

@@ -490,6 +490,13 @@ function previewCheckLocation(source: string, start: number, end: number) {
   return { line: from.line, column: from.column, endLine: to.line, endColumn: to.column };
 }
 
+type PreviewCheckStatus = {
+  name: string;
+  status: "completed" | "unavailable";
+  scope?: "html-without-fragments";
+  message?: string;
+};
+
 async function runPreviewCheck(
   parsed: ParsedPreviewCheckArgs,
   dependencies: CliDependencies,
@@ -532,8 +539,7 @@ async function runPreviewCheck(
       diagnostic.affectedFrames.some((number) => selected.has(number))
     );
   });
-  let checks: string[] | { name: string; status: "completed" | "unavailable"; message?: string }[] =
-    ["renderer", "image-references"];
+  let checks: string[] | PreviewCheckStatus[] = ["renderer", "image-references"];
   let layoutUnavailable: string | undefined;
   if (parsed.layout) {
     const { BROWSER_CHECKS, inspectSavedPreview } = await import("./preview-layout.ts");
@@ -550,9 +556,10 @@ async function runPreviewCheck(
     checks = [
       { name: "renderer", status: "completed" },
       { name: "image-references", status: "completed" },
-      ...BROWSER_CHECKS.map((name) => ({
+      ...BROWSER_CHECKS.map<PreviewCheckStatus>((name) => ({
         name,
         status: layout.status,
+        scope: "html-without-fragments",
         ...(layout.status === "unavailable" ? { message: layout.message } : {}),
       })),
     ];
@@ -583,6 +590,10 @@ async function runPreviewCheck(
       `${JSON.stringify({ file: input, checks, frames: selectedFrames, diagnostics, summary }, null, 2)}\n`,
     );
   } else {
+    if (parsed.layout)
+      process.stdout.write(
+        `${input}: ブラウザー検査の対象は部分コンパイル画像を差し込む前の HTML です。\n`,
+      );
     if (layoutUnavailable !== undefined)
       process.stdout.write(
         `${input}: ブラウザー検査を実行できませんでした。 ${layoutUnavailable}\n`,

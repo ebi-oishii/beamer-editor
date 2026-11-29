@@ -103,6 +103,38 @@ describe("figure fragment integration", () => {
     },
   );
 
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
+    ["inline-math", String.raw`\arabic{equation}`, ""],
+    ["display-math", String.raw`\thecustom`, String.raw`\newcounter{custom}`],
+  ] as const)(
+    "requires the full document for %s with an indirect counter reference",
+    async (mode, counter, setup) => {
+      const document = buildFragmentDocument(
+        String.raw`\showEqA`,
+        String.raw`${setup}
+\newcommand{\formatCounter}{${counter}}
+\newcommand{\showEqA}{\text{Equation \formatCounter}}`,
+        mode,
+      );
+      await expect(compileFragment({ document })).rejects.toMatchObject({
+        code: "E_COMPILE",
+        message: expect.stringContaining("部分コンパイルに失敗"),
+      });
+    },
+  );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
+    "still renders an independent inline macro from the preamble with dimensions",
+    async () => {
+      const document = buildFragmentDocument(
+        String.raw`\independent`,
+        String.raw`\newcommand{\independent}{x+1}`,
+        "inline-math",
+      );
+      expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
+    },
+  );
+
   it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
     "keeps a 3cm figure fragment at its natural PDF width",
     async () => {

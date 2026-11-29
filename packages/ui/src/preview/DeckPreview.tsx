@@ -29,6 +29,8 @@ export function DeckPreview({
   // 表示中 deck の document version。jumpToSource に添えて古い版からのジャンプを検出させる。
   const [version, setVersion] = useState(Number.NEGATIVE_INFINITY);
   const [assetGeneration, setAssetGeneration] = useState(0);
+  const latestLayoutVisibility = useRef({ visible: true });
+  const [layoutVisibility, setLayoutVisibility] = useState(latestLayoutVisibility.current);
   const [editableFrameIndexes, setEditableFrameIndexes] = useState<number[]>([]);
   const [restoredNav] = useState(() => host.loadNavState?.());
   // 生ブロックの部分コンパイル画像(#81)。ホストから届いた PDF を画像にして箱にはめ込む。
@@ -253,18 +255,34 @@ export function DeckPreview({
     }
   }, [deck, host.openPdfForFrame, rawImages, rawImagesVersion, version]);
 
+  useEffect(
+    () =>
+      host.onLayoutVisibilityChanged?.((visible) => {
+        if (visible === latestLayoutVisibility.current.visible) return;
+        const visibility = { visible };
+        latestLayoutVisibility.current = visibility;
+        setLayoutVisibility(visibility);
+      }),
+    [host],
+  );
+
   // Inspect after the Stage effects and fragment replacement have changed the DOM.
   // biome-ignore lint/correctness/useExhaustiveDependencies: overlay, scale and fragments change rendered rectangles.
   useEffect(() => {
     const preview = previewRef.current;
-    if (!preview || !host.layoutChecked || !Number.isFinite(version)) return;
+    if (!preview || !layoutVisibility.visible || !host.layoutChecked || !Number.isFinite(version))
+      return;
     let cancelled = false;
+    // A hide/show can occur before React commits the next effect.
+    const canReport = () =>
+      !cancelled &&
+      latestLayoutVisibility.current === layoutVisibility &&
+      !preview.closest("[hidden]");
     const paint = requestAnimationFrame(() => {
-      if (preview.closest("[hidden]")) return;
+      if (!canReport()) return;
       void inspectPreviewLayout(preview, deck).then(
         (findings) => {
-          if (!cancelled && !preview.closest("[hidden]"))
-            host.layoutChecked?.(version, assetGeneration, findings);
+          if (canReport()) host.layoutChecked?.(version, assetGeneration, findings);
         },
         () => {
           // A hidden or replaced webview will be inspected again on its next render.
@@ -280,6 +298,7 @@ export function DeckPreview({
     deck,
     version,
     assetGeneration,
+    layoutVisibility,
     rawImagesVersion,
     state.step,
     state.current,

@@ -100,6 +100,8 @@ function SlideCard({
   onSelectionChange: (frameIndex: number, elementId: string | null) => void;
 }): JSX.Element {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Interactive descendants own their keyboard actions.
+    if (event.target !== event.currentTarget) return;
     if (
       onOpenOrderMenu &&
       (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
