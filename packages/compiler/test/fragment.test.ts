@@ -35,14 +35,12 @@ describe("buildFragmentDocument", () => {
       "\\usepackage{tikz}\n\\newcommand{\\code}[1]{\\texttt{#1}}",
     );
     expect(doc.startsWith("\\documentclass[preview,border=2pt]{standalone}\n")).toBe(true);
-    expect(doc).toContain(`\\usepackage{amsmath,amssymb,graphicx,xcolor,booktabs,varwidth}
-\\renewcommand{\\familydefault}{\\sfdefault}
-\\usepackage{tikz}
-\\newcommand{\\code}[1]{\\texttt{#1}}
-\\begin{document}
-\\begin{tikzpicture}\\draw (0,0);\\end{tikzpicture}
-\\end{document}
-`);
+    expect(doc).toContain("\\usepackage{amsmath,amssymb,graphicx,xcolor,booktabs,varwidth}");
+    expect(doc).toContain("\\renewcommand{\\familydefault}{\\sfdefault}");
+    expect(doc).toContain("\\usepackage{tikz}");
+    expect(doc).toContain("\\newcommand{\\code}[1]{\\texttt{#1}}");
+    expect(doc).toContain("\\cs_set_eq:NN \\AtBeginDocument \\deck_preview_register_begin:n");
+    expect(doc).toContain("\\begin{document}\n\\begin{tikzpicture}\\draw (0,0);\\end{tikzpicture}");
   });
 
   it("beamer 専用の前置き(テーマ・色・ロゴ)は standalone では未定義になるので落とす", () => {
@@ -56,7 +54,8 @@ describe("buildFragmentDocument", () => {
         "\\usebackgroundtemplate{\\includegraphics{bg.png}}",
       ].join("\n"),
     );
-    expect(doc).toContain("\\usepackage{tikz}\n\\begin{document}");
+    expect(doc).toContain("\\usepackage{tikz}");
+    expect(doc).toContain("\\begin{document}");
     expect(doc).not.toContain("usetheme");
     expect(doc).not.toContain("setbeamercolor");
     expect(doc).not.toContain("\\logo");
@@ -88,44 +87,21 @@ describe("buildFragmentDocument", () => {
     expect(doc).not.toContain("beamertheme");
   });
 
-  it("drops only a literal reference availability typeout at document start", () => {
-    const pageDiagnostic = String.raw`\AtBeginDocument{
-  \ifnum \getpagerefnumber{eq:a} = -1
-    \typeout{Page unavailable}
-  \fi
-} % Page check`;
-    const retained = [
-      String.raw`\AtBeginDocument{\ifnum\getrefnumber{\labelName}>0\relax\typeout{Dynamic label}\fi}`,
-      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\def\saved{yes}\fi}`,
-      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{With else}\else\def\saved{no}\fi}`,
-      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{\message}\fi}`,
-    ];
-    const commented = String.raw`\AtBeginDocument{% hook start
-  \ifnum % compare label { braces }
-    \getrefnumber{eq:a} > 0\relax % true branch
-    \typeout{Commented availability} % output only
-  \fi % hook end
-}`;
-    const bothBranches = String.raw`\AtBeginDocument{
-  \ifnum\getrefnumber{eq:a}>0\relax
-    \typeout{Label available}
-  \else
-    \typeout{Label unavailable}
-  \fi
-}`;
-    const nested = String.raw`\newcommand{\hookDefinition}{
-${REFERENCE_LOG_HOOK}
-}`;
-    const doc = buildFragmentDocument(
-      "x",
-      [REFERENCE_LOG_HOOK, pageDiagnostic, commented, bothBranches, nested, ...retained].join("\n"),
+  it("installs the fragment hook filter before preamble loading and restores the original before document start", () => {
+    const preamble = String.raw`\usepackage{reference-log}`;
+    const document = buildFragmentDocument("x", preamble);
+    const install = document.indexOf(
+      String.raw`\cs_set_eq:NN \AtBeginDocument \deck_preview_register_begin:n`,
     );
-    expect(doc.match(/Label available/g)).toHaveLength(1);
-    expect(doc).toContain(nested);
-    expect(doc).not.toContain("Page unavailable");
-    expect(doc).not.toContain("Commented availability");
-    expect(doc).not.toContain("Label unavailable");
-    for (const hook of retained) expect(doc).toContain(hook);
+    const load = document.indexOf(preamble);
+    const restore = document.indexOf(
+      String.raw`\cs_set_eq:NN \AtBeginDocument \deck_preview_original_at_begin:n`,
+    );
+    const begin = document.indexOf(String.raw`\begin{document}`);
+    expect(install).toBeGreaterThan(0);
+    expect(load).toBeGreaterThan(install);
+    expect(restore).toBeGreaterThan(load);
+    expect(begin).toBeGreaterThan(restore);
   });
 });
 
@@ -242,50 +218,84 @@ ${setup}
   );
 
   it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
-    ["inline-math", "x+1", String.raw`\showEqA`, REFERENCE_LOG_HOOK],
-    [
-      "inline-math",
-      "x+1",
-      String.raw`\showEqA`,
-      String.raw`\AtBeginDocument{% hook start
-\ifnum % compare
-\getrefnumber{eq:a}>0\relax\typeout{Available}\fi
-}`,
-    ],
-    [
-      "inline-math",
-      "x+1",
-      String.raw`\showEqA`,
-      String.raw`\AtBeginDocument{
-\ifnum\getrefnumber{eq:a}>0\relax\typeout{Available}\else\typeout{Unavailable}\fi
-}`,
-    ],
-    [
-      "figure",
-      String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
-      String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
-      String.raw`\AtBeginDocument{% hook start
+    { label: "direct comparison", hook: REFERENCE_LOG_HOOK, packaged: false },
+    {
+      label: "reversed comparison",
+      hook: String.raw`\AtBeginDocument{\ifnum0<\getrefnumber{eq:a}\relax\typeout{Available}\fi}`,
+      packaged: false,
+    },
+    {
+      label: "comments and both branches",
+      hook: String.raw`\AtBeginDocument{% hook start
 \ifnum % compare
 \getrefnumber{eq:a}>0\relax\typeout{Available}\else\typeout{Unavailable}\fi
 }`,
-    ],
-  ] as const)(
-    "keeps independent %s fragments with reference logging while rejecting dependent ones",
-    async (mode, independent, dependent, diagnostic) => {
-      const preamble = String.raw`\usepackage{refcount}
-${diagnostic}
+      packaged: false,
+    },
+    { label: "hook registered by a package", hook: REFERENCE_LOG_HOOK, packaged: true },
+  ])(
+    "keeps independently typeset fragments with $label",
+    async ({ hook, packaged }) => {
+      const preamble = String.raw`${packaged ? "\\usepackage{reference-log}" : `\\usepackage{refcount}\n${hook}`}
 \AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}
 \newcommand{\showEqA}{\text{Equation \refValue}}`;
-      const document = buildFragmentDocument(independent, preamble, mode);
-      expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
-      await expect(
-        compileFragment({ document: buildFragmentDocument(dependent, preamble, mode) }),
-      ).rejects.toMatchObject({
-        code: "E_COMPILE",
-        message: expect.stringContaining("A document reference or counter requires the full deck"),
-      });
+      const dependencies = packaged
+        ? {
+            async temporaryDirectory() {
+              const directory = await mkdtemp(join(tmpdir(), "beamer-refcount-package-"));
+              await writeFile(
+                join(directory, "reference-log.sty"),
+                String.raw`\ProvidesPackage{reference-log}
+\RequirePackage{refcount}
+${hook}`,
+              );
+              return directory;
+            },
+          }
+        : undefined;
+      for (const [mode, independent, dependent] of [
+        ["inline-math", "x+1", String.raw`\showEqA`],
+        [
+          "figure",
+          String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
+          String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+        ],
+      ] as const) {
+        const document = buildFragmentDocument(independent, preamble, mode);
+        expect(await compileFragment({ document }, dependencies)).toMatchObject({
+          pdf: expect.any(Uint8Array),
+        });
+        await expect(
+          compileFragment(
+            { document: buildFragmentDocument(dependent, preamble, mode) },
+            dependencies,
+          ),
+        ).rejects.toMatchObject({
+          code: "E_COMPILE",
+          message: expect.stringContaining(
+            "A document reference or counter requires the full deck",
+          ),
+        });
+      }
     },
+    20_000,
   );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
+    ["stateful branch", String.raw`\typeout{Available}\else\def\saved{no}`],
+    ["nonliteral message", String.raw`\typeout{\saved}`],
+  ])("keeps a reference hook with a %s guarded", async (_label, branches) => {
+    const document = buildFragmentDocument(
+      "x+1",
+      String.raw`\usepackage{refcount}
+\AtBeginDocument{\ifnum0<\getrefnumber{eq:a}\relax${branches}\fi}`,
+      "inline-math",
+    );
+    await expect(compileFragment({ document })).rejects.toMatchObject({
+      code: "E_COMPILE",
+      message: expect.stringContaining("Missing number"),
+    });
+  });
 
   it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
     "keeps a 3cm figure fragment at its natural PDF width",
