@@ -367,6 +367,50 @@ describe("deck preview-check", () => {
     }
   });
 
+  it("keeps confirmed source diagnostics when the timed-out browser is unavailable", async () => {
+    const input = join(ROOT, "fixtures/preview-phase3/layout.slide.tex");
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async (
+      _input,
+      deck,
+    ) => {
+      expect(deck.frames.map((frame) => frame.index)).toEqual([2]);
+      return {
+        status: "unavailable",
+        message: "Image decoding timed out",
+        findings: [{ code: "B001", frame: 2 }],
+      };
+    };
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const args = ["preview-check", input, "--frame", "damaged", "--layout"];
+      expect(await run([...args, "--json"], { inspectSavedPreview })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+        checks: expect.arrayContaining([
+          expect.objectContaining({ name: "image-load", status: "unavailable" }),
+        ]),
+        frames: [{ number: 2, label: "damaged" }],
+        diagnostics: [
+          {
+            code: "B001",
+            severity: "error",
+            frame: { number: 2, label: "damaged" },
+            location: { line: 11 },
+          },
+        ],
+        summary: { errors: 1 },
+      });
+      stdout.mockClear();
+      expect(await run(args, { inspectSavedPreview })).toBe(EXIT_CODE.operationalFailure);
+      const output = stdout.mock.calls.map(([value]) => String(value)).join("");
+      expect(output).toContain("Image decoding timed out");
+      expect(output).toContain("error B001");
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it("limits browser inspection to the requested frame and maps findings to original source locations", async () => {
     const input = join(ROOT, "fixtures/preview-phase3/layout.slide.tex");
     const inspectSavedPreview = vi.fn<CliDependencies["inspectSavedPreview"] & {}>(

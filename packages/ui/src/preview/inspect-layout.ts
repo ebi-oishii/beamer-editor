@@ -122,7 +122,8 @@ export async function inspectPreviewLayout(
           (element) => element.dataset.canvasElementId,
         ),
       );
-      const overflow = firstOverflow(slide, frame);
+      const imagesPending = imageFailures.some(({ pending }) => pending);
+      const overflow = imagesPending ? undefined : firstOverflow(slide, frame);
       return {
         findings: [
           ...images.flatMap((image, i) =>
@@ -135,7 +136,7 @@ export async function inspectPreviewLayout(
               : [],
           ),
         ],
-        imagesPending: imageFailures.some(({ pending }) => pending),
+        imagesPending,
       };
     }),
   );

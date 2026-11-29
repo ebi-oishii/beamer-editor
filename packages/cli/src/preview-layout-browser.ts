@@ -8,6 +8,11 @@ const deck = JSON.parse(
 const root = document.getElementById("app");
 if (!root || !deck) throw new Error("Preview input missing");
 
+const result = document.createElement("pre");
+result.id = "layout-result";
+result.hidden = true;
+document.body.append(result);
+
 const dispose = mountPreview(
   root,
   {
@@ -19,12 +24,11 @@ const dispose = mountPreview(
     notifyActiveFrame() {},
     moveCanvasElement() {},
     layoutChecked(_version, _assets, findings, complete = true) {
-      if (!complete) return;
-      const result = document.createElement("pre");
-      result.id = "layout-result";
-      result.textContent = JSON.stringify(findings);
-      dispose();
-      document.body.replaceChildren(result);
+      result.textContent = JSON.stringify({ complete, findings });
+      if (complete) {
+        dispose();
+        document.body.replaceChildren(result);
+      }
     },
   },
   { layoutOverlayStep: 1 },

@@ -32,8 +32,8 @@ describe("buildFragmentDocument", () => {
       "\\begin{tikzpicture}\\draw (0,0);\\end{tikzpicture}",
       "\\usepackage{tikz}\n\\newcommand{\\code}[1]{\\texttt{#1}}",
     );
-    expect(doc).toBe(`\\documentclass[preview,border=2pt]{standalone}
-\\usepackage{amsmath,amssymb,graphicx,xcolor,booktabs,varwidth}
+    expect(doc.startsWith("\\documentclass[preview,border=2pt]{standalone}\n")).toBe(true);
+    expect(doc).toContain(`\\usepackage{amsmath,amssymb,graphicx,xcolor,booktabs,varwidth}
 \\renewcommand{\\familydefault}{\\sfdefault}
 \\usepackage{tikz}
 \\newcommand{\\code}[1]{\\texttt{#1}}
@@ -149,6 +149,53 @@ describe("figure fragment integration", () => {
         code: "E_COMPILE",
         message: expect.stringContaining("部分コンパイルに失敗"),
       });
+    },
+  );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
+    [
+      "inline-math",
+      String.raw`\AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}`,
+      String.raw`\showEqA`,
+    ],
+    [
+      "raw",
+      String.raw`\AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}`,
+      String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+    ],
+    [
+      "figure",
+      String.raw`\let\savedLookup\getrefnumber
+\newcommand{\refValue}{\savedLookup{eq:a}}`,
+      String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+    ],
+  ] as const)(
+    "rejects document references saved by the preamble in %s",
+    async (mode, setup, body) => {
+      const document = buildFragmentDocument(
+        body,
+        String.raw`\usepackage{refcount}
+${setup}
+\newcommand{\showEqA}{\text{Equation \refValue}}`,
+        mode,
+      );
+      await expect(compileFragment({ document })).rejects.toMatchObject({
+        code: "E_COMPILE",
+        message: expect.stringContaining("部分コンパイルに失敗"),
+      });
+    },
+  );
+
+  it.runIf(process.env.TECTONIC_INTEGRATION === "1")(
+    "still typesets an independent TikZ node when the preamble saves a reference",
+    async () => {
+      const document = buildFragmentDocument(
+        String.raw`\begin{tikzpicture}\node {Independent};\end{tikzpicture}`,
+        String.raw`\usepackage{refcount}
+\AtBeginDocument{\edef\unusedRef{\getrefnumber{eq:a}}}`,
+        "figure",
+      );
+      expect(await compileFragment({ document })).toMatchObject({ pdf: expect.any(Uint8Array) });
     },
   );
 

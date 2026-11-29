@@ -41,12 +41,35 @@ function keepPreambleLine(line: string): string | null {
  */
 export type FragmentMode = "raw" | "figure" | "inline-math" | "display-math";
 
-// Run after the copied preamble, so an indirect macro is checked when it
-// actually reads the counter. The group ends before standalone ships the page.
+const REQUIRE_FULL_DECK =
+  "\\PackageError{beamer-editor}{A document reference or counter requires the full deck}{Open PDF confirmation to view this expression.}";
+
+// Register before the copied preamble can expand a label lookup or save an
+// alias to it. An edef preserves the protected guard until the value is used.
+const FRAGMENT_REFERENCE_GUARDS = [
+  "\\makeatletter",
+  `\\protected\\def\\deckPreviewReferenceRequired{${REQUIRE_FULL_DECK}}`,
+  "\\def\\deckPreviewGuardReferences{%",
+  ...[
+    "getrefnumber",
+    "getpagerefnumber",
+    "getrefbykeydefault",
+    "IfRefUndefinedExpandable",
+    "IfRefUndefinedBabel",
+  ].map((command) => `\\let\\${command}\\deckPreviewReferenceRequired`),
+  "}",
+  "\\@ifpackageloaded{refcount}{\\deckPreviewGuardReferences}{%",
+  "\\AddToHook{package/refcount/after}{\\deckPreviewGuardReferences}%",
+  "}",
+  "\\makeatother",
+].join("\n");
+
+// The copied preamble may define its own counters. Scope the formatting
+// guards to the formula so the standalone document can still ship its page.
 const MATH_COUNTER_GUARDS = [
   "\\begingroup",
   "\\makeatletter",
-  "\\def\\deckPreviewCounterRequired{\\PackageError{beamer-editor}{A document reference or counter requires the full deck}{Open PDF confirmation to view this expression.}}",
+  `\\def\\deckPreviewCounterRequired{${REQUIRE_FULL_DECK}}`,
   ...[
     "arabic",
     "roman",
@@ -62,20 +85,10 @@ const MATH_COUNTER_GUARDS = [
     "@Alph",
     "@fnsymbol",
   ].map((command) => `\\let\\${command}\\deckPreviewCounterRequired`),
-  // Include the formatted forms of custom LaTeX counters defined by the deck.
   "\\let\\deckPreviewSavedElt\\@elt",
   "\\def\\@elt#1{\\expandafter\\let\\csname the#1\\endcsname\\deckPreviewCounterRequired}",
   "\\cl@@ckpt",
   "\\let\\@elt\\deckPreviewSavedElt",
-  // refcount reads absent labels as zero without a warning. Intercept its
-  // getters when the copied preamble has loaded the package, including macros.
-  "\\@ifpackageloaded{refcount}{%",
-  "\\let\\getrefnumber\\deckPreviewCounterRequired",
-  "\\let\\getpagerefnumber\\deckPreviewCounterRequired",
-  "\\let\\getrefbykeydefault\\deckPreviewCounterRequired",
-  "\\let\\IfRefUndefinedExpandable\\deckPreviewCounterRequired",
-  "\\let\\IfRefUndefinedBabel\\deckPreviewCounterRequired",
-  "}{}",
   "\\makeatother",
 ];
 
@@ -122,6 +135,7 @@ export function buildFragmentDocument(
     );
   return [
     `\\documentclass[${mode === "inline-math" ? "10pt," : ""}preview,border=${mode === "raw" ? "2pt" : "0pt"}]{standalone}`,
+    FRAGMENT_REFERENCE_GUARDS,
     "\\usepackage{amsmath,amssymb,graphicx,xcolor,booktabs,varwidth}",
     "\\renewcommand{\\familydefault}{\\sfdefault}",
     kept,
@@ -139,7 +153,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 8;
+export const FRAGMENT_DOCUMENT_VERSION = 9;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;

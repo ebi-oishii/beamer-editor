@@ -2,6 +2,26 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { type LayoutFinding, parseLayoutFindings } from "@beamer-editor/renderer";
+
+export type BrowserLayout =
+  | { status: "completed"; findings: LayoutFinding[] }
+  | { status: "unavailable"; message: string; findings?: LayoutFinding[] };
+
+function parseSnapshot(text: string): { complete: boolean; findings: LayoutFinding[] } | undefined {
+  if (text === "") return undefined;
+  const snapshot: unknown = JSON.parse(text);
+  if (
+    typeof snapshot !== "object" ||
+    snapshot === null ||
+    !("complete" in snapshot) ||
+    typeof snapshot.complete !== "boolean" ||
+    !("findings" in snapshot)
+  )
+    return undefined;
+  const findings = parseLayoutFindings(snapshot.findings);
+  return findings ? { complete: snapshot.complete, findings } : undefined;
+}
 
 interface Reply {
   id?: number;
@@ -15,8 +35,9 @@ export async function chromiumLayoutResult(
   cwd: string,
   profile: string,
   url: string,
-): Promise<string> {
-  const timeout = AbortSignal.timeout(30_000);
+  timeoutMs = 30_000,
+): Promise<BrowserLayout> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const child = spawn(
     browser,
     [
@@ -80,6 +101,14 @@ export async function chromiumLayoutResult(
     return reply.result as T;
   };
 
+  let findings: LayoutFinding[] | undefined;
+  const unavailable = (message: string): BrowserLayout => ({
+    status: "unavailable",
+    message,
+    ...(findings === undefined ? {} : { findings }),
+  });
+  const timedOut = () => unavailable("ブラウザーでの表示検査がタイムアウトしました。");
+
   try {
     const { targetId } = await send<{ targetId: string }>("Target.createTarget", { url });
     const { sessionId } = await send<{ sessionId: string }>("Target.attachToTarget", {
@@ -100,13 +129,21 @@ export async function chromiumLayoutResult(
         return undefined;
       });
       const result = response?.result?.value;
-      if (typeof result === "string") {
-        await send("Browser.close").catch(() => undefined);
-        return result;
+      const snapshot = typeof result === "string" ? parseSnapshot(result) : undefined;
+      if (snapshot) {
+        if (snapshot.complete) {
+          await send("Browser.close").catch(() => undefined);
+          return { status: "completed", findings: snapshot.findings };
+        }
+        findings = snapshot.findings;
       }
       await delay(30, undefined, { signal: timeout });
     }
-    throw new Error("ブラウザーでの表示検査がタイムアウトしました。");
+    return timedOut();
+  } catch (error) {
+    return timeout.aborted
+      ? timedOut()
+      : unavailable(error instanceof Error ? error.message : String(error));
   } finally {
     if (child.exitCode === null) child.kill();
     await Promise.race([closed, delay(1000)]);

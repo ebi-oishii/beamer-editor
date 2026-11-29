@@ -91,7 +91,7 @@ pnpm --dir packages/cli deck preview-check talk.slide.tex --frame intro --layout
 
 `--frame` は `deck snapshot` と同じ `N`、label、`label:LABEL` を受け取ります。JSON は対象フレーム、診断コード、重大度、元ソースの行・列（1 始まり）、実行した検査と集計を stdout に出します。画像診断の `reference` は検査した画像パスです。文書全体に関わる診断の `frame` は `null` ですが、装飾画像には実際に選ばれたフレーム番号の `affectedFrames` を含め、`--frame` 時はそのフレームに使われるものだけを報告します。終了コードは診断なし・情報のみが 0、警告が 1、診断エラーが 2、入出力・使用法のエラーが 3 です。操作エラーの JSON は stderr に出ます。
 
-`--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や結果を取得できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、実行済みの診断とともに stdout に出力して終了コード 3 を返します。全検査を完了した場合は従来と同じ終了コード 0、1、2 を使います。
+`--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や、画像の読み込みが 30 秒の制限内に確定しないなど、検査を完了できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、ブラウザーが確定した診断も `diagnostics` に含めて stdout に出力し、終了コード 3 を返します。全検査を完了した場合は従来と同じ終了コード 0、1、2 を使います。
 
 ### デッキ編集スキルの生成
 

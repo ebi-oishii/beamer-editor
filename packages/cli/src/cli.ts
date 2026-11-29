@@ -563,11 +563,10 @@ async function runPreviewCheck(
         ...(layout.status === "unavailable" ? { message: layout.message } : {}),
       })),
     ];
-    if (layout.status === "completed")
-      sourceDiagnostics.push(
-        ...layoutSourceDiagnostics(deck, preview.expansionMap, layout.findings),
-      );
-    else layoutUnavailable = layout.message;
+    sourceDiagnostics.push(
+      ...layoutSourceDiagnostics(deck, preview.expansionMap, layout.findings ?? []),
+    );
+    if (layout.status === "unavailable") layoutUnavailable = layout.message;
   }
   const diagnostics: PreviewCheckDiagnostic[] = sourceDiagnostics.map((diagnostic) => {
     return {
@@ -596,7 +595,7 @@ async function runPreviewCheck(
       );
     if (layoutUnavailable !== undefined)
       process.stdout.write(
-        `${input}: ブラウザー検査を実行できませんでした。 ${layoutUnavailable}\n`,
+        `${input}: ブラウザー検査を完了できませんでした。 ${layoutUnavailable}\n`,
       );
     else if (diagnostics.length === 0)
       process.stdout.write(`${input}: 編集プレビューは問題ありません\n`);

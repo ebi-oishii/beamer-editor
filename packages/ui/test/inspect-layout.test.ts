@@ -18,7 +18,10 @@ const source = String.raw`
 \begin{frame}[allowframebreaks]Paragraph\end{frame}
 \end{document}`;
 
-it("distinguishes image decode, overflow, missing editables and successful frames", async () => {
+it.each([
+  false,
+  true,
+])("retains findings from settled frames with a pending image (%s)", async (pending) => {
   const rendered = renderEditingPreview(source);
   const deck = withEditableCanvasElements(rendered.deck, rendered.expansionMap);
   const root = document.createElement("div");
@@ -46,16 +49,26 @@ it("distinguishes image decode, overflow, missing editables and successful frame
       : vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(img, "naturalWidth", { value: bad ? 0 : 20 });
   }
-  const { findings } = await inspectPreviewLayout(root, deck);
-  expect(findings).toEqual([
-    {
-      frame: 2,
-      code: "B001",
-      expandedSpan: expect.objectContaining({ start: expect.any(Number) }),
-    },
-    { frame: 3, code: "B002", elementId: "canvas-image-0" },
-    { frame: 4, code: "B003", elementId: "canvas-image-0" },
-  ]);
+  const slow = root.querySelector<HTMLImageElement>('[data-index="0"] img');
+  if (pending && slow) slow.decode = () => new Promise<void>(() => {});
+  if (pending) vi.useFakeTimers();
+  try {
+    const inspection = inspectPreviewLayout(root, deck);
+    if (pending) await vi.advanceTimersByTimeAsync(5_000);
+    const { findings, imagesPending } = await inspection;
+    expect(imagesPending).toBe(pending);
+    expect(findings).toEqual([
+      {
+        frame: 2,
+        code: "B001",
+        expandedSpan: expect.objectContaining({ start: expect.any(Number) }),
+      },
+      { frame: 3, code: "B002", elementId: "canvas-image-0" },
+      { frame: 4, code: "B003", elementId: "canvas-image-0" },
+    ]);
+  } finally {
+    if (pending) vi.useRealTimers();
+  }
 });
 
 it.each([0.5, 1, 2])("measures logical overflow at scale %s", async (scale) => {

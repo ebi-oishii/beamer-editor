@@ -3,20 +3,11 @@ import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  type LayoutFinding,
-  parseLayoutFindings,
-  type RenderedDeck,
-  rewriteImageSources,
-} from "@beamer-editor/renderer";
+import { type RenderedDeck, rewriteImageSources } from "@beamer-editor/renderer";
 import { build } from "esbuild";
-import { chromiumLayoutResult } from "./chromium-pipe.ts";
+import { type BrowserLayout, chromiumLayoutResult } from "./chromium-pipe.ts";
 
 export const BROWSER_CHECKS = ["layout", "image-load", "overflow", "editable-elements"] as const;
-
-export type BrowserLayout =
-  | { status: "completed"; findings: LayoutFinding[] }
-  | { status: "unavailable"; message: string };
 
 async function browserExecutable(): Promise<string | undefined> {
   const configured = process.env.DECK_PREVIEW_BROWSER?.trim();
@@ -109,16 +100,12 @@ export async function inspectSavedPreview(
 <body><div id="app"></div><script type="application/json" id="deck-input">${data}</script>
 <script src="preview.js"></script></body></html>`,
     );
-    const output = await chromiumLayoutResult(
+    return await chromiumLayoutResult(
       browser,
       cwd,
       join(directory, "profile"),
       pathToFileURL(page).href,
     );
-    const findings = parseLayoutFindings(JSON.parse(output));
-    if (!findings)
-      return { status: "unavailable", message: "ブラウザーで表示検査を完了できませんでした。" };
-    return { status: "completed", findings };
   } catch (error) {
     return {
       status: "unavailable",
