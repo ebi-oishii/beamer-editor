@@ -100,6 +100,8 @@ function SlideCard({
   onSelectionChange: (frameIndex: number, elementId: string | null) => void;
 }): JSX.Element {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Interactive descendants own their keyboard actions.
+    if (event.target !== event.currentTarget) return;
     if (
       onOpenOrderMenu &&
       (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
@@ -176,6 +178,7 @@ export function SlideScroll({
   frames,
   current,
   step,
+  layoutOverlayStep,
   zoom,
   version,
   reveal,
@@ -197,6 +200,8 @@ export function SlideScroll({
   frames: RenderedFrame[];
   current: number;
   step: number;
+  /** Used only by the noninteractive CLI layout harness. */
+  layoutOverlayStep?: number;
   zoom: ZoomState;
   version: number;
   reveal: RevealRequest | undefined;
@@ -469,7 +474,7 @@ export function SlideScroll({
           frame={frame}
           index={i}
           active={i === current}
-          step={i === current ? step : ALL_STEPS}
+          step={layoutOverlayStep ?? (i === current ? step : ALL_STEPS)}
           scale={scale}
           slideSize={slideSize}
           version={version}

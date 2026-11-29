@@ -2,7 +2,7 @@
 import type { RenderedDeck } from "@beamer-editor/renderer";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NavState, ShellHost } from "../src/shell-host.js";
+import type { NavState, RawBlockImageResult, ShellHost } from "../src/shell-host.js";
 
 // React の act() を有効化する（createRoot の flush を同期させる）。
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -104,6 +104,208 @@ function fakeHost(): ShellHost & {
     },
   };
 }
+
+it.each([
+  "context",
+  "failed",
+])("a reused %s PDF button uses the current rendered version", (status) => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const base = fakeHost();
+  const openPdfForFrame = vi.fn();
+  let onFragment: ((key: string, result: RawBlockImageResult) => void) | undefined;
+  const host: ShellHost = {
+    ...base,
+    openPdfForFrame,
+    onRawBlockImage(listener) {
+      onFragment = listener;
+      return () => {
+        onFragment = undefined;
+      };
+    },
+  };
+  const [first, second] = DECK.frames;
+  if (!first || !second) throw new Error("Missing frames");
+  const fragment = status === "context" ? 'data-raw-context="true"' : 'data-raw-key="fragment"';
+  const firstFrame = {
+    ...first,
+    html: `<div class="slide"><span ${fragment}>original</span></div>`,
+  };
+  const deck: RenderedDeck = {
+    ...DECK,
+    rawBlocks: [{ key: "fragment", tex: "x", environment: null }],
+    frames: [firstFrame, second],
+  };
+  let unmount = () => {};
+  try {
+    act(() => {
+      unmount = mountPreview(container, host);
+    });
+    act(() => base.push(deck, 1));
+    if (status === "failed") act(() => onFragment?.("fragment", { error: "Unresolved reference" }));
+    const button = container.querySelector<HTMLButtonElement>(".raw-pdf");
+    if (!button) throw new Error("Missing PDF button");
+    button.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      button.dispatchEvent(enter);
+    });
+    expect(enter.defaultPrevented).toBe(false);
+    act(() => button.click());
+    expect(openPdfForFrame).toHaveBeenLastCalledWith(0, 1);
+    act(() =>
+      base.push({ ...deck, frames: [firstFrame, { ...second, html: "<div>Edited</div>" }] }, 2),
+    );
+    expect(container.querySelector(".raw-pdf")).toBe(button);
+    act(() => button.click());
+    expect(openPdfForFrame).toHaveBeenLastCalledWith(0, 2);
+  } finally {
+    act(() => unmount());
+    container.remove();
+  }
+});
+
+it("restarts browser inspection when Edit becomes visible with the same deck", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const base = fakeHost();
+  const layoutChecked = vi.fn();
+  let onVisibilityChanged: ((visible: boolean) => void) | undefined;
+  const host: ShellHost = {
+    ...base,
+    layoutChecked,
+    onLayoutVisibilityChanged(listener) {
+      onVisibilityChanged = listener;
+      return () => {
+        onVisibilityChanged = undefined;
+      };
+    },
+  };
+  const [frame] = DECK.frames;
+  if (!frame) throw new Error("Missing frame");
+  const deck: RenderedDeck = {
+    ...DECK,
+    frames: [
+      {
+        ...frame,
+        html: '<div class="slide"><div class="slide-body"><img src="test.png"></div></div>',
+      },
+    ],
+  };
+
+  const prototype = HTMLImageElement.prototype;
+  const originalDecode = Object.getOwnPropertyDescriptor(prototype, "decode");
+  const pending: (() => void)[] = [];
+  Object.defineProperty(prototype, "decode", {
+    configurable: true,
+    value: () => new Promise<void>((_, reject) => pending.push(() => reject(new Error("decode")))),
+  });
+  vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+    paint(0);
+    return 0;
+  });
+  let unmount = () => {};
+  const showEdit = (visible: boolean) => {
+    container.hidden = !visible;
+    onVisibilityChanged?.(visible);
+  };
+  try {
+    act(() => {
+      unmount = mountPreview(container, host);
+    });
+    await act(async () => base.push(deck, 7));
+    expect(pending).toHaveLength(1);
+    act(() => showEdit(false));
+    await act(async () => pending.shift()?.());
+    expect(layoutChecked).not.toHaveBeenCalled();
+    await act(async () => showEdit(true));
+    expect(pending).toHaveLength(1);
+    await act(async () => pending.shift()?.());
+    expect(layoutChecked).toHaveBeenCalledExactlyOnceWith(7, 0, [{ code: "B001", frame: 1 }], true);
+  } finally {
+    act(() => unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    if (originalDecode) Object.defineProperty(prototype, "decode", originalDecode);
+    else Reflect.deleteProperty(prototype, "decode");
+  }
+});
+
+it.each([
+  "resolves",
+  "rejects",
+] as const)("reruns a timed-out image inspection when its decode %s", async (outcome) => {
+  vi.useFakeTimers();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const base = fakeHost();
+  const layoutChecked = vi.fn();
+  const host: ShellHost = { ...base, layoutChecked };
+  const [frame] = DECK.frames;
+  if (!frame) throw new Error("Missing frame");
+  const deck: RenderedDeck = {
+    ...DECK,
+    frames: [
+      {
+        ...frame,
+        html: '<div class="slide"><div class="slide-body"><img src="slow.png"></div></div>',
+      },
+    ],
+  };
+  const prototype = HTMLImageElement.prototype;
+  const originalDecode = Object.getOwnPropertyDescriptor(prototype, "decode");
+  let settleFirstDecode: (() => void) | undefined;
+  let decodes = 0;
+  Object.defineProperty(prototype, "decode", {
+    configurable: true,
+    value: () => {
+      decodes += 1;
+      if (decodes === 1)
+        return new Promise<void>((resolve, reject) => {
+          settleFirstDecode = () => {
+            if (outcome === "resolves") resolve();
+            else reject(new Error("late decode failure"));
+          };
+        });
+      return outcome === "resolves"
+        ? Promise.resolve()
+        : Promise.reject(new Error("late decode failure"));
+    },
+  });
+  vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+    paint(0);
+    return 0;
+  });
+  let unmount = () => {};
+  try {
+    act(() => {
+      unmount = mountPreview(container, host);
+    });
+    await act(async () => base.push(deck, 7));
+    const image = container.querySelector("img");
+    if (!image) throw new Error("Missing image");
+    Object.defineProperty(image, "naturalWidth", { value: 20 });
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(layoutChecked).toHaveBeenLastCalledWith(7, 0, [], false);
+
+    settleFirstDecode?.();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(layoutChecked).toHaveBeenLastCalledWith(
+      7,
+      0,
+      outcome === "resolves" ? [] : [{ code: "B001", frame: 1 }],
+      true,
+    );
+    expect(layoutChecked).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    if (originalDecode) Object.defineProperty(prototype, "decode", originalDecode);
+    else Reflect.deleteProperty(prototype, "decode");
+  }
+});
 
 it("slide order is available only through the caption context menu, not persistent controls or the stage", () => {
   const container = document.createElement("div");
@@ -1190,6 +1392,29 @@ describe("mountPreview", () => {
     expect(status?.textContent).toBe("フレーム 2 / 2");
     // step のないフレームでは操作も余白も描画しない。
     expect(container.querySelector(".step-control")).toBeNull();
+  });
+
+  it("CLI layout mount は全フレームを指定した overlay step で描画する", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const host = fakeHost();
+    const overlayDeck = {
+      ...DECK,
+      frames: DECK.frames.map((frame) => ({
+        ...frame,
+        html: frame.html.replace("<p>bye</p>", '<p data-min="2">bye</p>'),
+        stepCount: 2,
+      })),
+    };
+    act(() => {
+      mountPreview(container, host, { layoutOverlayStep: 1 });
+    });
+    act(() => {
+      host.push(overlayDeck);
+    });
+    const scales = container.querySelectorAll<HTMLElement>(".slide-scale");
+    expect(scales[0]?.querySelector("[data-min]")?.classList.contains("covered")).toBe(true);
+    expect(scales[1]?.querySelector("[data-min]")?.classList.contains("covered")).toBe(true);
   });
 
   it("スクロールで上端に来たフレームが現在フレームになる", () => {
