@@ -13,8 +13,10 @@ const USE_PACKAGE_LINE =
 
 // Ignore standalone, literal refcount diagnostics in the fragment copy.
 // Evaluating the same lookup in a hook that affects typesetting must still
-// reach the guard below. Match the whole line, allowing a trailing comment.
-const HOOK_SPACE = String.raw`[ \t]*(?:\r?\n[ \t]*)?`;
+// reach the guard below. A comment separates TeX tokens only through its
+// newline, so escaped percent signs and paragraph boundaries stay fail-closed.
+const COMMENT_LINE = String.raw`[ \t]*%[^\r\n]*\r?\n`;
+const HOOK_SPACE = String.raw`(?:${COMMENT_LINE})*[ \t]*(?:\r?\n(?:${COMMENT_LINE})*[ \t]*)?`;
 const REFERENCE_LOG_HOOK = [
   String.raw`^[ \t]*\\AtBeginDocument`,
   String.raw`\{`,
@@ -25,6 +27,7 @@ const REFERENCE_LOG_HOOK = [
   String.raw`[+-]?\d+`,
   String.raw`(?:\\relax${HOOK_SPACE})?\\typeout`,
   String.raw`\{[ A-Za-z0-9.,:!?-]*\}`,
+  String.raw`(?:\\else${HOOK_SPACE}\\typeout${HOOK_SPACE}\{[ A-Za-z0-9.,:!?-]*\})?`,
   String.raw`\\fi`,
   String.raw`\}[ \t]*(?=%|\r?$)`,
 ].join(HOOK_SPACE);
@@ -33,6 +36,7 @@ const PREAMBLE_TOKEN = new RegExp(
   "gm",
 );
 
+/** Leave non-literal, nested, or state-changing reference hooks guarded. */
 function omitDiagnosticReferenceHooks(preamble: string): string {
   let depth = 0;
   return preamble.replace(PREAMBLE_TOKEN, (token, referenceLog: string | undefined) => {
@@ -185,7 +189,7 @@ export function buildFragmentDocument(
  * standalone 文書の組み立て方の版。buildFragmentDocument の前置きを変えたら上げる。
  * 画像キャッシュの置き場に入り、古い組み立て方で作った PDF を使い続けない。
  */
-export const FRAGMENT_DOCUMENT_VERSION = 10;
+export const FRAGMENT_DOCUMENT_VERSION = 11;
 
 const FILE_ARGUMENT =
   /\\(?:includegraphics|includepdf|includesvg|includestandalone|input|include|InputIfFileExists|lstinputlisting|verbatiminput|pgfplotstableread)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g;

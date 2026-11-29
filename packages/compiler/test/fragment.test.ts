@@ -97,19 +97,34 @@ describe("buildFragmentDocument", () => {
     const retained = [
       String.raw`\AtBeginDocument{\ifnum\getrefnumber{\labelName}>0\relax\typeout{Dynamic label}\fi}`,
       String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\def\saved{yes}\fi}`,
-      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{With else}\else\typeout{Missing}\fi}`,
+      String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{With else}\else\def\saved{no}\fi}`,
       String.raw`\AtBeginDocument{\ifnum\getrefnumber{eq:a}>0\relax\typeout{\message}\fi}`,
     ];
+    const commented = String.raw`\AtBeginDocument{% hook start
+  \ifnum % compare label { braces }
+    \getrefnumber{eq:a} > 0\relax % true branch
+    \typeout{Commented availability} % output only
+  \fi % hook end
+}`;
+    const bothBranches = String.raw`\AtBeginDocument{
+  \ifnum\getrefnumber{eq:a}>0\relax
+    \typeout{Label available}
+  \else
+    \typeout{Label unavailable}
+  \fi
+}`;
     const nested = String.raw`\newcommand{\hookDefinition}{
 ${REFERENCE_LOG_HOOK}
 }`;
     const doc = buildFragmentDocument(
       "x",
-      [REFERENCE_LOG_HOOK, pageDiagnostic, nested, ...retained].join("\n"),
+      [REFERENCE_LOG_HOOK, pageDiagnostic, commented, bothBranches, nested, ...retained].join("\n"),
     );
     expect(doc.match(/Label available/g)).toHaveLength(1);
     expect(doc).toContain(nested);
     expect(doc).not.toContain("Page unavailable");
+    expect(doc).not.toContain("Commented availability");
+    expect(doc).not.toContain("Label unavailable");
     for (const hook of retained) expect(doc).toContain(hook);
   });
 });
@@ -227,17 +242,38 @@ ${setup}
   );
 
   it.runIf(process.env.TECTONIC_INTEGRATION === "1").each([
-    ["inline-math", "x+1", String.raw`\showEqA`],
+    ["inline-math", "x+1", String.raw`\showEqA`, REFERENCE_LOG_HOOK],
+    [
+      "inline-math",
+      "x+1",
+      String.raw`\showEqA`,
+      String.raw`\AtBeginDocument{% hook start
+\ifnum % compare
+\getrefnumber{eq:a}>0\relax\typeout{Available}\fi
+}`,
+    ],
+    [
+      "inline-math",
+      "x+1",
+      String.raw`\showEqA`,
+      String.raw`\AtBeginDocument{
+\ifnum\getrefnumber{eq:a}>0\relax\typeout{Available}\else\typeout{Unavailable}\fi
+}`,
+    ],
     [
       "figure",
       String.raw`\begin{tikzpicture}\draw (0,0) rectangle (1,1);\end{tikzpicture}`,
       String.raw`\begin{tikzpicture}\node {\(\showEqA\)};\end{tikzpicture}`,
+      String.raw`\AtBeginDocument{% hook start
+\ifnum % compare
+\getrefnumber{eq:a}>0\relax\typeout{Available}\else\typeout{Unavailable}\fi
+}`,
     ],
   ] as const)(
     "keeps independent %s fragments with reference logging while rejecting dependent ones",
-    async (mode, independent, dependent) => {
+    async (mode, independent, dependent, diagnostic) => {
       const preamble = String.raw`\usepackage{refcount}
-${REFERENCE_LOG_HOOK}
+${diagnostic}
 \AtBeginDocument{\edef\refValue{\getrefnumber{eq:a}}}
 \newcommand{\showEqA}{\text{Equation \refValue}}`;
       const document = buildFragmentDocument(independent, preamble, mode);
