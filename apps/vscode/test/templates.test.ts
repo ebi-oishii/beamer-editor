@@ -1,5 +1,6 @@
 import { parseDeck } from "@beamer-editor/core";
 import { describe, expect, it } from "vitest";
+import { renderDocument } from "../src/document-controller";
 import {
   baseStyleOf,
   imageExists,
@@ -151,31 +152,45 @@ describe("baseStyleOf", () => {
     });
   });
 
-  it("後のテンプレートまたは preamble-extra の未対応 block bg は先行する白い fg を消す", () => {
-    const templates = fakeFs({
-      "beamerthemefirst.sty": "\\setbeamercolor{block title}{fg=white,bg=blue}",
-      "beamerthemelast.sty": "\\setbeamercolor{block title}{fg=white,bg=NavyBlue}",
-    });
-    const multiple = baseStyleOf(
-      parseDeck(deckWithExtra("\\usetheme{first}\\usetheme{last}")),
-      templates,
-    );
-    expect(multiple.blocks).toEqual({
-      colors: {},
-      cleared: { normal: { titleFg: true, titleBg: true } },
-    });
-    const extra = baseStyleOf(
-      parseDeck(
-        deckWithExtra(
-          "\\usetheme{first}\\setbeamercolor{block title}{fg=white,bg=structure.fg!75!black}",
-        ),
-      ),
-      templates,
-    );
-    expect(extra.blocks).toEqual({
-      colors: {},
-      cleared: { normal: { titleFg: true, titleBg: true } },
-    });
+  it.each([
+    {
+      name: "未対応の背景色のあとに文字色を指定",
+      theme: "\\definecolor{darkbrand}{cmyk}{1,1,0,0.4}\\setbeamercolor{block title}{bg=darkbrand}",
+      extra: "\\setbeamercolor{block title}{fg=white}",
+      fg: undefined,
+      bg: undefined,
+    },
+    {
+      name: "* 付きで先行する文字色を解除",
+      theme: "\\setbeamercolor{block title}{fg=white,bg=blue}",
+      extra: "\\setbeamercolor*{block title}{bg=yellow}",
+      fg: "var(--deck-text, #000)",
+      bg: "#FFFF00",
+    },
+    {
+      name: "空の bg で背景色だけを解除",
+      theme: "\\setbeamercolor{block title}{fg=red,bg=blue}",
+      extra: "\\setbeamercolor{block title}{bg=}",
+      fg: "#FF0000",
+      bg: undefined,
+    },
+  ])("ブロックの表示に反映する ($name)", ({ theme, extra, fg, bg }) => {
+    const fs = fakeFs({ "beamerthemecorporate.sty": theme });
+    for (const source of [`\\usetheme{corporate}\n${extra}`, `${theme}\n${extra}`]) {
+      const text = deckWithExtra(source).replace(
+        "\\begin{frame}{T}x",
+        "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}",
+      );
+      const { deck } = renderDocument(text, 1, {
+        baseStyle: (doc) => baseStyleOf(doc, fs),
+      });
+      expect(deck.css.match(/--deck-block-title-fg: ([^;]+);/)?.[1]).toBe(fg);
+      expect(deck.css.match(/--deck-block-title-bg: ([^;]+);/)?.[1]).toBe(bg);
+      expect(deck.frames[0]?.html).toContain(
+        bg ? 'class="beamer-block block-title-filled"' : 'class="beamer-block"',
+      );
+      expect(deck.frames[0]?.html).toContain("見出し");
+    }
   });
 });
 

@@ -310,7 +310,8 @@ export const PREVIEW_CSS = `
 
 /* ---- ブロックの配色と形(preamble-extra の \\setbeamercolor{block title} 等と
    \\setbeamertemplate{blocks}[rounded] の近似。core の PreviewBlockStyle) ----
-   --deck-block-* は書かれた色だけ deck.css に出る。種類ごとの変数を --block-* へ写し、
+   --deck-block-* は有効な色指定と * 付き title の本文色への参照を deck.css に出す。
+   種類ごとの変数を --block-* へ写し、
    alerted / example は block title / block body を継がない(Beamer 既定の色テーマどおり)。
    title の fg が無ければ上の規則どおり種類の文字色、body の fg が無ければ未定義の var() で
    unset になり周りの文字色を継ぐ。帯・箱・角丸・影のクラスは renderer が指定のあるときだけ付ける。

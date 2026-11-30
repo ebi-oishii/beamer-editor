@@ -281,16 +281,22 @@ const BLOCK_VAR_PREFIX: Record<PreviewBlockKind, string> = {
   example: "--deck-block-example-",
 };
 
-/** ブロック配色の CSS 変数(書かれた色だけ)。継承は PREVIEW_CSS の `.beamer-block` 規則が解く。 */
+/** 解釈不能な背景では同じ部位の fg も隠し、プレビューの既定色を使う。 */
 function blockColorVars(blocks: PreviewBlockStyle | undefined): string[] {
   const vars: string[] = [];
   for (const kind of ["normal", "alerted", "example"] as const) {
     const colors = blocks?.colors[kind];
     if (!colors) continue;
     const prefix = BLOCK_VAR_PREFIX[kind];
-    if (colors.titleFg) vars.push(`${prefix}title-fg: #${colors.titleFg};`);
+    if (colors.titleBg !== false && colors.titleFg) {
+      vars.push(`${prefix}title-fg: #${colors.titleFg};`);
+    } else if (colors.titleParentCleared) {
+      vars.push(`${prefix}title-fg: var(--deck-text, #000);`);
+    }
     if (colors.titleBg) vars.push(`${prefix}title-bg: #${colors.titleBg};`);
-    if (colors.bodyFg) vars.push(`${prefix}body-fg: #${colors.bodyFg};`);
+    if (colors.bodyBg !== false && colors.bodyFg) {
+      vars.push(`${prefix}body-fg: #${colors.bodyFg};`);
+    }
     if (colors.bodyBg) vars.push(`${prefix}body-bg: #${colors.bodyBg};`);
   }
   return vars;

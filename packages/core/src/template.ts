@@ -203,24 +203,29 @@ export interface PreviewStyle {
  */
 export type PreviewBlockKind = "normal" | "alerted" | "example";
 
-/** ブロック 1 種類ぶんの配色(RRGGBB)。書かれていないものは持たない。 */
+/**
+ * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は明示的な解除、false は解釈不能な bg。
+ * 解釈不能な bg に対応する fg は保持し、その bg が有効な間は描画側で隠す。
+ */
 export interface PreviewBlockColors {
-  titleFg?: string;
-  titleBg?: string;
-  bodyFg?: string;
-  bodyBg?: string;
+  titleFg?: string | null;
+  titleBg?: string | null | false;
+  bodyFg?: string | null;
+  bodyBg?: string | null | false;
+  /** \setbeamercolor* で title の既定の親を解除した。 */
+  titleParentCleared?: true;
 }
 
 /**
  * preamble-extra / テンプレートの `\setbeamercolor{block title}` 等と
  * `\setbeamertemplate{blocks}[rounded]` から読んだブロックの見た目(近似)。
  *
- * 色は種類ごとに「書かれたものだけ」を持つ。解釈不能な bg を伴う指定は
- * 同じ部位の fg / bg を持たず、既定表示へ戻す。継承は Beamer 既定
- * (beamercolorthemedefault.sty)に合わせてプレビューの CSS が解く:
+ * 色の指定・解除は種類と部位ごとに保持する。継承は Beamer 既定
+ * (beamercolorthemedefault.sty)に合わせてプレビューが解く:
  * - `block title` は `parent=structure`、`block title alerted` は `parent=alerted text`、
  *   `block title example` は `parent=example text`。よって title の fg が無ければ
  *   その種類の文字色(structure / alert / example)になり、bg が無ければ帯は無い。
+ *   \setbeamercolor* で既定の親を解除した title は通常の本文色を使う。
  *   alerted / example の title は `block title` の bg を**継がない**
  * - `block body` / `block body alerted` / `block body example` は親を持たない。
  *   bg が無ければ箱は無く、fg が無ければ周りの文字色のまま。alerted / example の body は
@@ -228,11 +233,6 @@ export interface PreviewBlockColors {
  */
 export interface PreviewBlockStyle {
   colors: Partial<Record<PreviewBlockKind, PreviewBlockColors>>;
-  /**
-   * 解釈不能な背景色で消したスロット。抽出元(.sty と preamble-extra など)をまたぐ
-   * マージでも、先行する近似色を復活させないための内部状態。
-   */
-  cleared?: Partial<Record<PreviewBlockKind, Partial<Record<keyof PreviewBlockColors, true>>>>;
   /**
    * `\setbeamertemplate{blocks}[rounded][shadow=true]` / `[default]`、
    * `\useinnertheme[shadow]{rounded}`。書かれていなければ持たない(既定の角形)。
@@ -416,7 +416,7 @@ function* commandGroups(
   text: string,
   command: string,
   count: number,
-): Generator<{ index: number; options: string | undefined; groups: string[] }> {
+): Generator<{ index: number; starred: boolean; options: string | undefined; groups: string[] }> {
   const pattern = new RegExp(`\\\\${command}\\*?(?=\\s*[\\[{])`, "g");
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0;
@@ -438,7 +438,7 @@ function* commandGroups(
       groups.push(group.body);
       cursor = group.next;
     }
-    if (groups.length === count) yield { index, options, groups };
+    if (groups.length === count) yield { index, starred: match[0].endsWith("*"), options, groups };
   }
 }
 
@@ -539,50 +539,29 @@ export function extractPreviewStyle(source: string): PreviewStyle {
 
   // ブロックの配色(継承は PreviewBlockStyle の説明どおりプレビュー側で解く)
   const blocks: PreviewBlockStyle = { colors: {} };
-  for (const { groups } of commandGroups(text, "setbeamercolor", 2)) {
+  for (const { groups, starred } of commandGroups(text, "setbeamercolor", 2)) {
     const [key, spec] = groups as [string, string];
     const target = BEAMER_BLOCK_COLORS[key.trim().replace(/\s+/g, " ")];
     if (!target) continue;
-    const entries = spec.split(",").map((part) => {
-      const [k, v] = part.split("=").map((s) => s.trim());
-      return { key: k, value: v };
-    });
-    const background = [...entries].reverse().find((entry) => entry.key === "bg");
     const colors = blocks.colors[target.kind] ?? {};
     const fgSlot = `${target.part}Fg` as const;
     const bgSlot = `${target.part}Bg` as const;
-    const cleared = blocks.cleared?.[target.kind] ?? {};
-
-    // A foreground chosen for a background which the preview cannot resolve is
-    // unsafe: it can turn into white text on the preview's white background.
-    // Treat that part of the command as unsupported and clear an earlier preview
-    // approximation, so CSS falls back to Beamer's readable default.  fg-only
-    // commands remain supported because they have no background to approximate.
-    if (background?.value !== undefined && !resolveColor(background.value)) {
-      delete colors[fgSlot];
-      delete colors[bgSlot];
-      blocks.cleared = {
-        ...blocks.cleared,
-        [target.kind]: { ...cleared, [fgSlot]: true, [bgSlot]: true },
-      };
-      if (Object.keys(colors).length === 0) delete blocks.colors[target.kind];
-      else blocks.colors[target.kind] = colors;
-      continue;
+    if (starred) {
+      colors[fgSlot] = null;
+      colors[bgSlot] = null;
+      if (target.part === "title") colors.titleParentCleared = true;
     }
-
-    const resolved: Partial<PreviewBlockColors> = {};
-    for (const entry of entries) {
-      if ((entry.key !== "fg" && entry.key !== "bg") || entry.value === undefined) continue;
-      const hex = resolveColor(entry.value);
-      if (!hex) continue;
-      const slot = entry.key === "fg" ? fgSlot : bgSlot;
-      resolved[slot] = hex;
-      delete cleared[slot];
+    for (const part of spec.split(",")) {
+      const [name, value] = part.split("=").map((s) => s.trim());
+      if (value === undefined) continue;
+      if (name === "bg") {
+        colors[bgSlot] = value === "" ? null : (resolveColor(value) ?? false);
+      } else if (name === "fg") {
+        const fg = value === "" ? null : resolveColor(value);
+        if (value === "" || fg !== null) colors[fgSlot] = fg;
+      }
     }
-    if (Object.keys(cleared).length === 0) {
-      if (blocks.cleared) delete blocks.cleared[target.kind];
-    } else blocks.cleared = { ...blocks.cleared, [target.kind]: cleared };
-    if (Object.keys(resolved).length > 0) blocks.colors[target.kind] = { ...colors, ...resolved };
+    if (Object.keys(colors).length > 0) blocks.colors[target.kind] = colors;
   }
   // ブロックの形(\setbeamertemplate{blocks}[...] と \useinnertheme{rounded} を記述順に。後が勝つ)
   const shapePattern =
@@ -598,12 +577,7 @@ export function extractPreviewStyle(source: string): PreviewStyle {
     if (template === "rounded") blocks.shape = { rounded: true, shadow: shadowOption(options) };
     else if (template === "default") blocks.shape = { rounded: false, shadow: false };
   }
-  if (
-    Object.keys(blocks.colors).length > 0 ||
-    Object.keys(blocks.cleared ?? {}).length > 0 ||
-    blocks.shape
-  )
-    style.blocks = blocks;
+  if (Object.keys(blocks.colors).length > 0 || blocks.shape) style.blocks = blocks;
 
   // フォント(名前参照)
   for (const command of ["setsansfont", "setmainfont"]) {
@@ -729,26 +703,10 @@ export function mergePreviewStyles(...styles: PreviewStyle[]): PreviewStyle {
     if (style.blocks) {
       const blocks: PreviewBlockStyle = merged.blocks ?? { colors: {} };
       merged.blocks = blocks;
-      for (const [kind, cleared] of Object.entries(style.blocks.cleared ?? {})) {
-        const key = kind as PreviewBlockKind;
-        const colors = blocks.colors[key] ?? {};
-        for (const slot of Object.keys(cleared) as (keyof PreviewBlockColors)[])
-          delete colors[slot];
-        if (Object.keys(colors).length === 0) delete blocks.colors[key];
-        else blocks.colors[key] = colors;
-        blocks.cleared = { ...blocks.cleared, [key]: { ...blocks.cleared?.[key], ...cleared } };
-      }
       for (const [kind, colors] of Object.entries(style.blocks.colors)) {
         const key = kind as PreviewBlockKind;
         blocks.colors[key] = { ...blocks.colors[key], ...colors };
-        const cleared = blocks.cleared?.[key];
-        if (cleared) {
-          for (const slot of Object.keys(colors) as (keyof PreviewBlockColors)[])
-            delete cleared[slot];
-          if (Object.keys(cleared).length === 0) delete blocks.cleared?.[key];
-        }
       }
-      if (blocks.cleared && Object.keys(blocks.cleared).length === 0) delete blocks.cleared;
       if (style.blocks.shape) blocks.shape = style.blocks.shape;
     }
   }

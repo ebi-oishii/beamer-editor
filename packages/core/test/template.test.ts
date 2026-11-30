@@ -199,17 +199,19 @@ describe("ブロックの配色と形", () => {
     expect(style.blocks).toEqual({ colors: { normal: { titleBg: "0000FF", bodyBg: "FFFFFF" } } });
   });
 
-  it("後の指定がキーごとに勝ち、* 付き・空白の揺れも読み、use= / parent= と解釈できない色は無視する", () => {
+  it("* 付きは先行する配色とタイトルの親を解除し、色名内の空白の揺れも読む", () => {
     const style = extractPreviewStyle(`\\setbeamercolor{block title alerted}{bg=red,fg=white}
 \\setbeamercolor*{block  title alerted}{use=structure,parent=alerted text,bg=red!75!black}
 \\setbeamercolor{block body example}{fg=structure.fg,bg=-green}`);
     expect(style.blocks).toEqual({
-      colors: { alerted: { titleBg: "BF0000", titleFg: "FFFFFF" } },
-      cleared: { example: { bodyFg: true, bodyBg: true } },
+      colors: {
+        alerted: { titleBg: "BF0000", titleFg: null, titleParentCleared: true },
+        example: { bodyBg: false },
+      },
     });
   });
 
-  it("解釈不能な bg と一緒の fg は採用せず、既定の読みやすい表示へ戻す", () => {
+  it("解釈不能な bg は明示的な解除と区別し、fg を保持する", () => {
     for (const background of ["structure.fg!75!black", "cmykbg", "NavyBlue"]) {
       const definition = background === "cmykbg" ? "\\definecolor{cmykbg}{cmyk}{0,1,1,0}\n" : "";
       expect(
@@ -218,10 +220,7 @@ describe("ブロックの配色と形", () => {
             `\\setbeamercolor{block title}{use=structure,fg=white,bg=${background}}`,
         ).blocks,
         background,
-      ).toEqual({
-        colors: {},
-        cleared: { normal: { titleFg: true, titleBg: true } },
-      });
+      ).toEqual({ colors: { normal: { titleFg: "FFFFFF", titleBg: false } } });
     }
   });
 
@@ -234,24 +233,28 @@ describe("ブロックの配色と形", () => {
     });
   });
 
-  it("block body でも未対応 bg と一緒の fg を消し、後の fg-only は採用する", () => {
+  it("block body でも fg だけの再指定で未対応 bg を解除しない", () => {
     expect(
-      extractPreviewStyle(`\\setbeamercolor{block body}{fg=white,bg=blue!6}
-\\setbeamercolor{block body}{fg=white,bg=NavyBlue}`).blocks,
-    ).toEqual({ colors: {}, cleared: { normal: { bodyFg: true, bodyBg: true } } });
-    expect(
-      extractPreviewStyle(`\\setbeamercolor{block body}{fg=white,bg=NavyBlue}
+      extractPreviewStyle(`\\setbeamercolor{block body}{bg=NavyBlue}
 \\setbeamercolor{block body}{fg=black}`).blocks,
+    ).toEqual({ colors: { normal: { bodyFg: "000000", bodyBg: false } } });
+  });
+
+  it("空の色指定は該当するスロットだけを解除する", () => {
+    expect(
+      extractPreviewStyle(`\\setbeamercolor{block title}{fg=red,bg=blue}
+\\setbeamercolor{block title}{bg= }
+\\setbeamercolor{block body}{fg=black,bg=yellow}
+\\setbeamercolor{block body}{fg=}`).blocks,
     ).toEqual({
-      colors: { normal: { bodyFg: "000000" } },
-      cleared: { normal: { bodyBg: true } },
+      colors: { normal: { titleFg: "FF0000", titleBg: null, bodyFg: null, bodyBg: "FFFF00" } },
     });
   });
 
   it("同じ指定内では最後の bg で可否を決め、古い bg を復活させない", () => {
     expect(
       extractPreviewStyle("\\setbeamercolor{block title}{bg=blue,fg=white,bg=NavyBlue}").blocks,
-    ).toEqual({ colors: {}, cleared: { normal: { titleFg: true, titleBg: true } } });
+    ).toEqual({ colors: { normal: { titleFg: "FFFFFF", titleBg: false } } });
     expect(
       extractPreviewStyle("\\setbeamercolor{block title}{bg=NavyBlue,fg=white,bg=blue}").blocks,
     ).toEqual({ colors: { normal: { titleFg: "FFFFFF", titleBg: "0000FF" } } });
@@ -353,32 +356,42 @@ describe("parseLength / mergePreviewStyles / templateImagePaths", () => {
     });
   });
 
-  it("後の抽出元の未対応 bg は先行する block 色を消し、後続の色だけを戻す", () => {
-    const white = extractPreviewStyle("\\setbeamercolor{block title}{fg=white,bg=blue}");
-    const unsupported = extractPreviewStyle("\\setbeamercolor{block title}{fg=white,bg=NavyBlue}");
-    expect(mergePreviewStyles(white, unsupported).blocks).toEqual({
-      colors: {},
-      cleared: { normal: { titleFg: true, titleBg: true } },
+  it("未対応の bg は fg だけの上書き後も残り、bg の上書きや解除で解消する", () => {
+    const previous = extractPreviewStyle("\\setbeamercolor{block title}{fg=red,bg=blue}");
+    const unsupported = extractPreviewStyle("\\setbeamercolor{block title}{bg=NavyBlue}");
+    const white = extractPreviewStyle("\\setbeamercolor{block title}{fg=white}");
+    const merged = mergePreviewStyles(previous, mergePreviewStyles(unsupported, white));
+    expect(merged).toEqual(mergePreviewStyles(previous, unsupported, white));
+    expect(merged.blocks).toEqual({ colors: { normal: { titleFg: "FFFFFF", titleBg: false } } });
+    for (const [value, bg] of [
+      ["yellow", "FFFF00"],
+      ["", null],
+    ] as const) {
+      const override = extractPreviewStyle(`\\setbeamercolor{block title}{bg=${value}}`);
+      expect(mergePreviewStyles(merged, override).blocks).toEqual({
+        colors: { normal: { titleFg: "FFFFFF", titleBg: bg } },
+      });
+    }
+    expect(previous.blocks).toEqual({
+      colors: { normal: { titleFg: "FF0000", titleBg: "0000FF" } },
     });
-    expect(
-      mergePreviewStyles(
-        white,
-        unsupported,
-        extractPreviewStyle("\\setbeamercolor{block title}{fg=black}"),
-      ).blocks,
-    ).toEqual({
-      colors: { normal: { titleFg: "000000" } },
-      cleared: { normal: { titleBg: true } },
-    });
-    expect(
-      mergePreviewStyles(
-        white,
-        unsupported,
-        extractPreviewStyle("\\setbeamercolor{block title}{bg=red}"),
-      ).blocks,
-    ).toEqual({
-      colors: { normal: { titleBg: "FF0000" } },
-      cleared: { normal: { titleFg: true } },
+  });
+
+  it("マージ済みの * 付き宣言でも対象部位の先行色を解除する", () => {
+    const previous = extractPreviewStyle(`\\setbeamercolor{block title alerted}{fg=white,bg=blue}
+\\setbeamercolor{block body alerted}{fg=red,bg=yellow}`);
+    const clear = extractPreviewStyle("\\setbeamercolor*{block title alerted}{}");
+    const bg = extractPreviewStyle("\\setbeamercolor{block title alerted}{bg=yellow}");
+    expect(mergePreviewStyles(previous, mergePreviewStyles(clear, bg)).blocks).toEqual({
+      colors: {
+        alerted: {
+          titleFg: null,
+          titleBg: "FFFF00",
+          titleParentCleared: true,
+          bodyFg: "FF0000",
+          bodyBg: "FFFF00",
+        },
+      },
     });
   });
 

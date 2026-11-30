@@ -569,18 +569,23 @@ describe("renderDeck: ブロックの配色と形(土台スタイルの blocks)"
     }
   });
 
-  it("抽出元をまたぐ未対応 bg でも HTML/CSS は先行する白い fg と帯を出さない", () => {
-    const source = String.raw`\documentclass{beamer}
-\begin{document}
-\begin{frame}{A}\begin{block}{Readable}text\end{block}\end{frame}
-\end{document}`;
+  it("抽出元をまたぐ未対応 bg は後の fg だけの指定でも帯・箱を表示しない", () => {
     const baseStyle = mergePreviewStyles(
-      extractPreviewStyle("\\setbeamercolor{block title}{fg=white,bg=blue}"),
-      extractPreviewStyle("\\setbeamercolor{block title}{fg=white,bg=NavyBlue}"),
+      extractPreviewStyle(String.raw`\setbeamercolor{block title}{fg=red,bg=blue}
+\setbeamercolor{block body alerted}{fg=red,bg=blue}`),
+      extractPreviewStyle(String.raw`\setbeamercolor{block title}{bg=NavyBlue}
+\setbeamercolor{block body alerted}{bg=NavyBlue}`),
+      extractPreviewStyle(String.raw`\setbeamercolor{block title}{fg=white}
+\setbeamercolor{block body alerted}{fg=white}`),
     );
-    const deck = renderDeck(parseDeck(source), undefined, { baseStyle });
+    const deck = renderDeck(doc, undefined, { baseStyle });
     expect(deck.css).not.toContain("--deck-block-title");
-    expect(deck.frames[0]?.html).not.toContain("block-title-filled");
+    expect(deck.css).not.toContain("--deck-block-alerted-body");
+    expect(blocksHtml(deck.frames.map((f) => f.html).join(""))).toEqual([
+      '<div class="beamer-block"',
+      '<div class="beamer-block alert"',
+      '<div class="beamer-block example"',
+    ]);
   });
 });
 
