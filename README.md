@@ -64,7 +64,7 @@ Overfull とキャンバスの本文領域外・重なりをフレーム番号 /
 
 ```bash
 pnpm --dir packages/cli deck check talk.slide.tex
-pnpm --dir packages/cli deck check talk.slide.tex --tectonic /path/to/tectonic --json
+pnpm --silent --dir packages/cli deck check talk.slide.tex --tectonic /path/to/tectonic --json
 ```
 
 診断なし（または情報のみ）は終了コード 0、警告は 1、lint エラーは 2、Tectonic・入出力・
@@ -85,9 +85,11 @@ stdout が空で、エラーは stderr に出る(`--json` のときは `error.co
 
 ```bash
 pnpm --dir packages/cli deck preview-check talk.slide.tex
-pnpm --dir packages/cli deck preview-check talk.slide.tex --frame intro --json
-pnpm --dir packages/cli deck preview-check talk.slide.tex --frame intro --layout --json
+pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro --json
+pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro --layout --json
 ```
+
+`--json` の出力を解析する場合は `pnpm --silent` で pnpm の実行ログを抑えます。CLI の終了コードはそのまま返ります。
 
 `--frame` は `deck snapshot` と同じ `N`、label、`label:LABEL` を受け取ります。JSON は対象フレーム、診断コード、重大度、元ソースの行・列（1 始まり）、実行した検査と集計を stdout に出します。画像診断の `reference` は検査した画像パスです。文書全体に関わる診断の `frame` は `null` ですが、装飾画像には実際に選ばれたフレーム番号の `affectedFrames` を含め、`--frame` 時はそのフレームに使われるものだけを報告します。終了コードは診断なし・情報のみが 0、警告が 1、診断エラーが 2、入出力・使用法のエラーが 3 です。操作エラーの JSON は stderr に出ます。
 

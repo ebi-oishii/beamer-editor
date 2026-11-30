@@ -4,18 +4,19 @@
 
 ## 同じ保存版での組版と編集プレビュー
 
-リポジトリのルートで実行する。`engine` には実際の Tectonic の絶対パスを指定する。
+リポジトリのルートで実行する。`engine` には実際の Tectonic の絶対パスを指定する。`pnpm --silent` は pnpm の実行ログを抑えるため、終了コード 3 の場合も CLI の出力をストリームごとに JSON として解析できる。
 
 ```sh
 deck_file="$PWD/fixtures/preview-phase4/custom-color.slide.tex"
 engine=/absolute/path/to/tectonic
-pnpm --filter @beamer-editor/cli deck check "$deck_file" --tectonic "$engine" --json
-pnpm --filter @beamer-editor/cli deck preview-check "$deck_file" --json
-pnpm --filter @beamer-editor/cli deck preview-check "$deck_file" --frame custom-color --layout --json
-pnpm --filter @beamer-editor/cli deck preview-check "$deck_file" --frame clean --layout --json
-DECK_PREVIEW_BROWSER=/nonexistent/chromium pnpm --filter @beamer-editor/cli deck preview-check "$deck_file" --frame custom-color --layout --json
+pnpm --silent --filter @beamer-editor/cli deck check "$deck_file" --tectonic "$engine" --json
+pnpm --silent --filter @beamer-editor/cli deck preview-check "$deck_file" --json
+pnpm --silent --filter @beamer-editor/cli deck preview-check "$deck_file" --frame custom-color --layout --json
+pnpm --silent --filter @beamer-editor/cli deck preview-check "$deck_file" --frame clean --layout --json
+DECK_PREVIEW_BROWSER=/nonexistent/chromium pnpm --silent --filter @beamer-editor/cli deck preview-check "$deck_file" --frame custom-color --layout --json
+pnpm --silent --filter @beamer-editor/cli deck preview-check "$deck_file" --frame nonexistent-review-frame --layout --json
 snapshot_dir="$(mktemp -d)/images"
-pnpm --filter @beamer-editor/cli deck snapshot "$deck_file" --frame custom-color --tectonic "$engine" -o "$snapshot_dir" --json
+pnpm --silent --filter @beamer-editor/cli deck snapshot "$deck_file" --frame custom-color --tectonic "$engine" -o "$snapshot_dir" --json
 ```
 
 | 検査 | 期待値 | 実測 |
@@ -24,7 +25,8 @@ pnpm --filter @beamer-editor/cli deck snapshot "$deck_file" --frame custom-color
 | `preview-check --json` | 両フレームを検査し、独自色にだけ情報診断 | 終了 0。2 フレームを検査し、`custom-color` の 17 行 3 列に `P004` が 1 件 |
 | `--frame custom-color --layout --json` | 対象を 1 フレームに絞り、ブラウザー検査を完了 | 終了 0。ブラウザーの 4 検査は `completed`。`P004` は 17 行 3 列から 65 列までの範囲に 1 件 |
 | `--frame clean --layout --json` | 診断のあるフレームを除外し、ブラウザー検査を完了 | 終了 0。frame 2 のみ、ブラウザーの 4 検査は `completed`、診断 0 件 |
-| 存在しないブラウザーを指定 | ブラウザー検査は未実施。確定した情報診断は stdout で取得可能 | 終了 3。ブラウザーの 4 検査は `unavailable`、レンダラーと画像参照は `completed`。stdout に同じ `P004`、stderr は空 |
+| 存在しないブラウザーを指定 | ブラウザー検査は未実施。確定した情報診断は stdout で取得可能 | 終了 3。ブラウザーの 4 検査は `unavailable`、レンダラーと画像参照は `completed`。stdout の JSON に同じ `P004` と `checks[].message` の理由があり、stderr は空 |
+| 存在しないフレーム名を指定 | フレーム指定の使用法エラー | 終了 3。stderr は `error.code` が `E_INPUT` の JSON、stdout は空 |
 | `snapshot` と VS Code | PDF で独自色を確認し、編集ビューで色の差と元ソース位置を確認 | PNG の本文に `#123456` を確認。Webview の独自色の箇所は本文色 `#000000` を継承し、Problems に 17 行目の `P004` が表示された |
 
 同梱スキルの手順で、この結果は「`custom-color` の TeX 組版は通過。編集プレビューでは 17 行 3 列の独自色 `ProjectInk` が未対応（P004、情報）。PDF では指定色を確認できたため TeX を保持」と報告できる。ブラウザーを利用できない実行では、同じ診断と「ブラウザー検査は未実施」を伝える。
