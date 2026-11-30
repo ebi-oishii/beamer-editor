@@ -341,6 +341,47 @@ describe("deck preview-check", () => {
     });
   });
 
+  it("reports a custom TeX color only for its selected fixture frame", () => {
+    const input = "fixtures/preview-phase4/custom-color.slide.tex";
+    const custom = runCli("preview-check", input, "--frame", "custom-color", "--json");
+    const clean = runCli("preview-check", input, "--frame", "clean", "--json");
+
+    expect(custom.status).toBe(EXIT_CODE.success);
+    expect(JSON.parse(custom.stdout)).toMatchObject({
+      frames: [{ number: 1, label: "custom-color" }],
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          code: "P004",
+          severity: "info",
+          frame: { number: 1, label: "custom-color" },
+          location: expect.objectContaining({ line: 17, column: 3 }),
+        }),
+      ]),
+    });
+    expect(clean.status).toBe(EXIT_CODE.success);
+    expect(JSON.parse(clean.stdout)).toMatchObject({ diagnostics: [], summary: { infos: 0 } });
+  });
+
+  it("does not report a color from an overridden deckfooter", async () => {
+    const source = await fixture(
+      "preview-footer.tex",
+      String.raw`\documentclass{beamer}
+%% style:begin
+\deckfooter{\textcolor{ProjectInk}{overridden}}
+\deckfooter{current footer}
+%% style:end
+\begin{document}\begin{frame}[label=clean]{Clean}body\end{frame}\end{document}`,
+    );
+
+    const result = runCli("preview-check", source.argvPath, "--frame", "clean", "--json");
+    expect(result.status).toBe(EXIT_CODE.success);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      frames: [{ number: 1, label: "clean" }],
+      diagnostics: [],
+      summary: { infos: 0 },
+    });
+  });
+
   it("reports a requested layout inspection as unavailable, distinct from a clean renderer", async () => {
     const source = await fixture(
       "preview-layout.tex",
