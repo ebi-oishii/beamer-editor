@@ -13,7 +13,7 @@ result.id = "layout-result";
 result.hidden = true;
 document.body.append(result);
 
-const dispose = mountPreview(
+mountPreview(
   root,
   {
     subscribe(listener) {
@@ -25,10 +25,6 @@ const dispose = mountPreview(
     moveCanvasElement() {},
     layoutChecked(_version, _assets, findings, complete = true) {
       result.textContent = JSON.stringify({ complete, findings });
-      if (complete) {
-        dispose();
-        document.body.replaceChildren(result);
-      }
     },
   },
   { layoutOverlayStep: 1 },

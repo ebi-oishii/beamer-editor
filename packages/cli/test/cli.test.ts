@@ -29,6 +29,7 @@ import {
   parseExportArgs,
   parsePreviewCheckArgs,
   parseSnapshotArgs,
+  parseVerifyArgs,
   run,
 } from "../src/cli.ts";
 
@@ -79,6 +80,187 @@ afterEach(async () => {
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
   );
+});
+
+describe("deck verify", () => {
+  it("keeps machine scope whole-deck while visual selectors only choose images", () => {
+    expect(
+      parseVerifyArgs([
+        "talk.tex",
+        "-o",
+        "result",
+        "--visual",
+        "--visual-frame",
+        "one",
+        "--visual-frame",
+        "2",
+      ]),
+    ).toMatchObject({
+      input: "talk.tex",
+      output: "result",
+      visual: true,
+      visualFrames: ["one", "2"],
+      error: undefined,
+    });
+    expect(parseVerifyArgs(["talk.tex", "-o", "result", "--visual-frame", "one"]).error).toContain(
+      "--visual",
+    );
+    expect(parseVerifyArgs(["talk.tex", "-o", "result", "--tectonic", "tectonic"]).error).toContain(
+      "--compile",
+    );
+  });
+
+  it("writes a compact report and completion marker without optional checks", async () => {
+    const source = await fixture(
+      "verify.tex",
+      deck("\\begin{frame}[label=one]{One}Text\\end{frame}"),
+    );
+    const output = join(await temporaryDirectory(), "verify");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path, "-o", output, "--json"])).toBe(EXIT_CODE.success);
+      const report = JSON.parse(await readFile(join(output, "report.json"), "utf8"));
+      expect(report).toMatchObject({ result: "passed", scope: { kind: "all" } });
+      expect(
+        report.checks.some(
+          (check: { name: string; status: string }) =>
+            check.name === "compile" && check.status === "not-applicable",
+        ),
+      ).toBe(true);
+      expect(
+        report.checks.some(
+          (check: { name: string; status: string }) =>
+            check.name === "layout" && check.status === "not-applicable",
+        ),
+      ).toBe(true);
+      expect(await readFile(join(output, ".deck-verify-complete"), "utf8")).toBe("");
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+        artifacts: { report: join(output, "report.json") },
+      });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it.each([
+    false,
+    true,
+  ])("preserves the TeX failure exit code with compact output (JSON %s)", async (json) => {
+    const source = await fixture(
+      "verify-compile-error.tex",
+      deck(
+        String.raw`\begin{frame}[label=missing]{Missing}\includegraphics{missing.png}\end{frame}`,
+      ),
+    );
+    const output = join(await temporaryDirectory(), "verify");
+    const log = "Long Tectonic log\nsecond line";
+    const compile = vi.fn(async () => {
+      throw new PdfExportError("E_COMPILE", log, undefined, { texFailed: true });
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--compile", ...(json ? ["--json"] : [])], {
+          compileDeckFrames: compile,
+        }),
+      ).toBe(EXIT_CODE.lintError);
+      expect(compile).toHaveBeenCalledOnce();
+      const summary = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+      expect(summary).toContain("L004");
+      expect(summary).not.toContain("Long Tectonic log");
+      const report = JSON.parse(await readFile(join(output, "report.json"), "utf8"));
+      expect(report.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "compile", status: "failed", reason: log }),
+          expect.objectContaining({ name: "tex-layout", status: "not-run" }),
+        ]),
+      );
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("rejects a visual selector before reserving output or compiling", async () => {
+    const source = await fixture(
+      "verify-selector.tex",
+      deck("\\begin{frame}[label=one]{One}Text\\end{frame}"),
+    );
+    const output = join(await temporaryDirectory(), "verify-selector");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let compiled = false;
+    try {
+      expect(
+        await run(
+          [
+            "verify",
+            source.path,
+            "-o",
+            output,
+            "--compile",
+            "--visual",
+            "--visual-frame",
+            "absent",
+            "--json",
+          ],
+          {
+            compileDeckFrames: async () => {
+              compiled = true;
+              throw new Error("must not compile");
+            },
+          },
+        ),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(compiled).toBe(false);
+      expect(existsSync(output)).toBe(false);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_INPUT" },
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("keeps a completed layout separate from a failed visual capture", async () => {
+    const source = await fixture("verify-capture.tex", deck("\\begin{frame}{One}Text\\end{frame}"));
+    const output = join(await temporaryDirectory(), "verify-capture");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--visual", "--json"], {
+          inspectSavedPreview: async () => ({
+            status: "completed",
+            findings: [],
+            captureError: "screenshot failed",
+          }),
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const summary = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(
+        summary.checks.some(
+          (check: { name: string; status: string }) =>
+            check.name === "layout" && check.status === "completed",
+        ),
+      ).toBe(true);
+      expect(
+        summary.checks.some(
+          (check: { name: string; status: string }) =>
+            check.name === "visual" && check.status === "failed",
+        ),
+      ).toBe(true);
+      expect(summary.checks.some((check: { reason?: string }) => check.reason !== undefined)).toBe(
+        false,
+      );
+      const report = JSON.parse(await readFile(join(output, "report.json"), "utf8"));
+      expect(
+        report.checks.some(
+          (check: { name: string; reason?: string }) =>
+            check.name === "visual" && check.reason === "screenshot failed",
+        ),
+      ).toBe(true);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
 });
 
 describe("deck lint", () => {
@@ -278,6 +460,7 @@ describe("deck lint", () => {
         "  deck format <file> [--write] [--json]  デッキを正規化\n" +
         "  deck outline <file> [--json]        フレーム一覧を表示\n" +
         "  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査\n" +
+        "  deck verify <file> -o <directory> [--compile] [--tectonic <path>] [--layout] [--visual] [--visual-frame <N|LABEL|label:LABEL>] [--json]\n" +
         "  deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査\n" +
         "  deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]\n" +
         "  deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]\n" +

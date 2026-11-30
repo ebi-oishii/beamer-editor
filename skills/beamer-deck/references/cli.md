@@ -13,6 +13,7 @@ CLI 0.0.1 の実装済みコマンド（実際のヘルプから生成）:
   deck format <file> [--write] [--json]  デッキを正規化
   deck outline <file> [--json]        フレーム一覧を表示
   deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査
+  deck verify <file> -o <directory> [--compile] [--tectonic <path>] [--layout] [--visual] [--visual-frame <N|LABEL|label:LABEL>] [--json]
   deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査
   deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]
   deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]
@@ -26,5 +27,7 @@ CLI はまだ単独配布されていない。beamer-editor の checkout を用�
 終了コード: 0=成功・情報のみ、1=警告、2=検査エラー、3=操作失敗。check / snapshot / export の TeX のコンパイルエラー(Tectonic が TeX のエラーで止まった E_COMPILE)に lint error が伴うときは 2 で、lint error を添える(--json では error.diagnostics)。`preview-check` は検査を完了し、`error` の診断がある場合に 2 を返す。起動の失敗・タイムアウト・TeX パッケージの取得の失敗・Tectonic の panic・TeX のエラー行が無い非 0 終了など TeX のエラーでない E_COMPILE は 3 のまま。環境の失敗とみなさず先に lint error を直す。JSONの成功結果はstdout、E_*エラーはstderr。終了コード 2 でも、この場合だけは stdout が空でエラーは stderr に出る。--json では stderr のエラー JSON(error.code=E_COMPILE、error.diagnostics)に出るので、stdout が空で stderr の JSON に error があるかで見分ける。
 
 既定の `preview-check --json` の `checks` は実行した検査名の配列である。`preview-check --layout --json` は stdout の `checks` に各検査の状態、`diagnostics` に確定済みの診断を出す。ブラウザー検査が `unavailable` の場合は、`error` の診断があっても終了コード 3 を返す。`unavailable` の理由は stdout の各 `checks[].message` にあるため、診断なしと区別して読む。入力・使用法などの操作エラーは stderr の JSON を確認する。
+
+`deck verify --json` の要約は stdout、失敗理由を含む詳細は `report.json` に出る。検査を実施した場合は終了コードに加えて `checks` の状態を確認する。ブラウザー検査を完了できない場合や画像取得に失敗した場合は、エラー診断も残したまま終了コード 3 を返す。使用法や入力など、レポートを生成できない場合の操作エラーは stderr で確認する。
 
 上の一覧にないコマンドはこの版では未提供。検証できない場合は、利用可能なコマンドで代替した内容と未実施項目を報告する。

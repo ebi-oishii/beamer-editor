@@ -29,6 +29,8 @@
 10. 報告                         変更フレームのアドレス + 一行説明 + lint/check/preview-check 結果
 ```
 
+手順 5〜8 の必要な検査は `deck verify` でまとめられる。実コンパイルが必要な回は `--compile`、ブラウザー検査が必要な回は `--layout`、編集プレビューを目視する回は `--visual` を付ける。目視範囲は §8 の同梱スキルと同じ基準で決める。
+
 完了条件: フォーマット済み・lint エラー 0・(内容量を変えた場合)check 通過・変更フレームの preview-check 結果を確認して報告済み。キャンバス(`deckcanvas`)を書いた・触った場合は、さらに check を必ず実行する。書いた・触ったフレームにキャンバスの warning(lint の L011・L012・L014・L018・L019 と、check の `canvas-overflow`(実測で本文領域外))が残っていたら「完了」と報告せず、残っているものを報告する。重なり `canvas-overlap` は意図的な場合がある info なので対象外。これらは warning なので「lint エラー 0」には数えない(warning が残ると lint / check の終了コードは 1)。人間が GUI で意図的にはみ出させた配置もあるため、severity は上げず、直すことも求めない。残っていることを人間に知らせる(#168)。`--layout` の `unavailable` と残った診断は、成功扱いにせず検証状況として報告する。
 
 `deck snapshot` は complete marker 作成前だけ予約済み出力 directory を cleanup する。marker 作成時点で公開済みとし、以後の失敗時も PNG・marker を削除しない。
@@ -62,6 +64,7 @@
 | `deck format <file> --write` | 正規形化 | 差分の有無 |
 | `deck check <file> [--tectonic <path>] [--json]` | 実コンパイルによる検証 | lint、Overfull、キャンバスのはみ出し・重なりをフレームアドレスに割り付けて報告。入力・出力は変更しない |
 | `deck preview-check <file> [--frame <N\|LABEL\|label:LABEL>] [--layout] [--json]` | 保存済み HTML 編集プレビューの検証 | 描画・画像診断。`--layout` はブラウザーの画像、はみ出し、編集対象を検査 |
+| `deck verify <file> -o <directory> [--compile] [--layout] [--visual] [--json]` | 全デッキの検査をまとめて実行 | 短い要約、`report.json`、指定時は編集プレビュー PNG |
 | `deck snapshot <file> -o <directory> [--frame <N\|LABEL\|label:LABEL>]` | フレームの見た目の自己確認 | 実コンパイル PNG。出力先は新規ディレクトリ |
 | `deck export <file> --format pdf [-o <pdf>]` | PDF 出力を明示的に依頼された場合の書き出し | PDF(`-o` 省略時は入力の隣) |
 | `deck export <file> --format html [-o <directory>]` | HTML 出力を明示的に依頼された場合の書き出し | 静的 HTML |
@@ -221,6 +224,10 @@ check の一時コンパイルと snapshot の画像確認は検証であり、�
 スタイル領域、プリアンブル、`.sty`、共通素材を変更した場合は影響フレームを検査し、範囲が分からなければデッキ全体を検査する。`--layout` は保存済み入力の先頭オーバーレイを、部分組版画像を差し込む前の HTML で検査する。`--layout --json` の `checks` と `diagnostics` を確認し、`unavailable` と診断なしを区別する。終了コード 3 でも stdout の確定済み診断と `checks[].message` の理由を報告する。入力・使用法などの操作エラーは stderr も確認する。未対応を示す情報診断だけで、PDF で有効な独自テーマや TeX 表現を失敗扱いにせず、その TeX を保持する。
 
 報告例: `frame custom-color: check は通過。preview-check は renderer と image-references を実施、P004(info、17:3) は独自色 ProjectInk のため PDF で確認。` ブラウザーを使えなかった場合は `layout/image-load/overflow/editable-elements は unavailable。stdout の P004(info、17:3) は確認済み。ブラウザー検査は未実施。` のように記録する。
+
+フォーマット後の lint と編集プレビュー検査は `deck verify <file> -o <new-directory> --json` でまとめられる。手順 4 の条件では `--compile`、手順 6 では `--layout`、編集プレビューを目視する場合は `--visual` を付ける。`--visual` にはブラウザー検査も含まれる。stdout の要約で `completed`、`failed`、`unavailable`、`not-run`、`not-applicable` を確認し、必要な行番号や失敗理由を `report.json` から読む。情報診断の `canvas-overlap` もフレームと照合する。
+
+初回のレイアウト確認、背景・フォント・共通設定の変更、影響範囲が不明な変更では全フレームの PNG を保存して確認する。変更がフレーム内に限られると確定した再確認では `--visual-frame <addr>` を必要なフレーム数だけ指定する。全デッキを機械検査し、選んだフレームの PNG を生成する。診断がなくても折り返しや文字欠けを画像で確認する。PDF の見た目は引き続き `deck snapshot` で確認する。
 
 ## 既定の出力とレイアウト
 - 成果物は .tex。「GUI で操作」「プレビューで動かせる」は VS Code 拡張の

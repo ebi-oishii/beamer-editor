@@ -61,3 +61,54 @@ it("returns complete browser diagnostics without waiting for the deadline", asyn
     findings: [brokenImage],
   });
 });
+
+it("keeps completed layout findings when a later screenshot fails", async () => {
+  vi.mocked(spawn).mockImplementationOnce((_command, _args, options?: SpawnOptions) => {
+    const responses = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null,
+      stdio: [] as (Writable | PassThrough | null)[],
+      kill() {
+        child.exitCode = 0;
+        child.emit("close");
+        return true;
+      },
+    });
+    let evaluations = 0;
+    const commands = new Writable({
+      write(chunk, _encoding, done) {
+        const { id, method } = JSON.parse(String(chunk).slice(0, -1));
+        const result =
+          method === "Runtime.evaluate"
+            ? {
+                result: {
+                  value:
+                    evaluations++ === 0
+                      ? JSON.stringify({ complete: true, findings: [brokenImage] })
+                      : { x: 0, y: 0, width: 100, height: 50 },
+                },
+              }
+            : method === "Page.captureScreenshot"
+              ? undefined
+              : { targetId: "target", sessionId: "session" };
+        const reply =
+          method === "Page.captureScreenshot"
+            ? { id, error: { message: "screenshot failed" } }
+            : { id, result };
+        responses.write(`${JSON.stringify(reply)}\0`);
+        done();
+      },
+    });
+    child.stdio = [null, null, null, commands, responses];
+    options?.signal?.addEventListener("abort", () => child.kill(), { once: true });
+    return child as unknown as ReturnType<typeof spawn>;
+  });
+  await expect(
+    chromiumLayoutResult("browser", ".", "profile", "file:///deck.html", 100, [1]),
+  ).resolves.toMatchObject({
+    status: "completed",
+    findings: [brokenImage],
+    captureError: "screenshot failed",
+  });
+});

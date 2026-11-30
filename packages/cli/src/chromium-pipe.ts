@@ -5,8 +5,21 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type LayoutFinding, parseLayoutFindings } from "@beamer-editor/renderer";
 
 export type BrowserLayout =
-  | { status: "completed"; findings: LayoutFinding[] }
+  | {
+      status: "completed";
+      findings: LayoutFinding[];
+      images?: BrowserImage[];
+      /** Layout completed. The optional visual capture did not. */
+      captureError?: string;
+    }
   | { status: "unavailable"; message: string; findings?: LayoutFinding[] };
+
+export interface BrowserImage {
+  frame: number;
+  png: Uint8Array;
+  width: number;
+  height: number;
+}
 
 function parseSnapshot(text: string): { complete: boolean; findings: LayoutFinding[] } | undefined {
   if (text === "") return undefined;
@@ -36,6 +49,7 @@ export async function chromiumLayoutResult(
   profile: string,
   url: string,
   timeoutMs = 30_000,
+  captureFrames: readonly number[] = [],
 ): Promise<BrowserLayout> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const child = spawn(
@@ -132,8 +146,58 @@ export async function chromiumLayoutResult(
       const snapshot = typeof result === "string" ? parseSnapshot(result) : undefined;
       if (snapshot) {
         if (snapshot.complete) {
+          const images: BrowserImage[] = [];
+          let captureError: string | undefined;
+          try {
+            for (const frame of captureFrames) {
+              const rect = await send<{ result?: { value?: unknown } }>(
+                "Runtime.evaluate",
+                {
+                  expression: `(() => { const element = document.querySelector('.slide-card[data-index="${frame - 1}"] .slide-layout'); if (!element) return null; element.scrollIntoView(); const rect = element.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; })()`,
+                  returnByValue: true,
+                },
+                sessionId,
+              );
+              const value = rect.result?.value;
+              if (
+                typeof value !== "object" ||
+                value === null ||
+                !("width" in value) ||
+                !("height" in value) ||
+                typeof value.width !== "number" ||
+                typeof value.height !== "number" ||
+                value.width <= 0 ||
+                value.height <= 0
+              )
+                throw new Error(`frame ${frame} の画像領域を取得できませんでした。`);
+              const screenshot = await send<{ data?: string }>(
+                "Page.captureScreenshot",
+                {
+                  format: "png",
+                  captureBeyondViewport: false,
+                  clip: { ...value, scale: 1 },
+                },
+                sessionId,
+              );
+              if (!screenshot.data)
+                throw new Error(`frame ${frame} の画像を取得できませんでした。`);
+              images.push({
+                frame,
+                png: Buffer.from(screenshot.data, "base64"),
+                width: Math.round(value.width),
+                height: Math.round(value.height),
+              });
+            }
+          } catch (error) {
+            captureError = error instanceof Error ? error.message : String(error);
+          }
           await send("Browser.close").catch(() => undefined);
-          return { status: "completed", findings: snapshot.findings };
+          return {
+            status: "completed",
+            findings: snapshot.findings,
+            ...(images.length ? { images } : {}),
+            ...(captureError ? { captureError } : {}),
+          };
         }
         findings = snapshot.findings;
       }
