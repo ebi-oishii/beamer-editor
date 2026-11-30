@@ -25,6 +25,6 @@ CLI はまだ単独配布されていない。beamer-editor の checkout を用�
 
 終了コード: 0=成功・情報のみ、1=警告、2=検査エラー、3=操作失敗。check / snapshot / export の TeX のコンパイルエラー(Tectonic が TeX のエラーで止まった E_COMPILE)に lint error が伴うときは 2 で、lint error を添える(--json では error.diagnostics)。preview-check は error の診断があると 2 を返す。起動の失敗・タイムアウト・TeX パッケージの取得の失敗・Tectonic の panic・TeX のエラー行が無い非 0 終了など TeX のエラーでない E_COMPILE は 3 のまま。環境の失敗とみなさず先に lint error を直す。JSONの成功結果はstdout、E_*エラーはstderr。終了コード 2 でも、この場合だけは stdout が空でエラーは stderr に出る。--json では stderr のエラー JSON(error.code=E_COMPILE、error.diagnostics)に出るので、stdout が空で stderr の JSON に error があるかで見分ける。
 
-既定の `preview-check --json` の `checks` は実行した検査名の配列である。`preview-check --layout --json` は、ブラウザー検査が利用できない場合も stdout に完了済みの `checks` と `diagnostics` を出し、終了コード 3 を返す。各 `checks` の `unavailable` と診断なしを区別し、stdout を読んだ上で stderr の操作エラーも確認する。
+既定の `preview-check --json` の `checks` は実行した検査名の配列である。`preview-check --layout --json` は、ブラウザー検査が利用できない場合も stdout に完了済みの `checks` と `diagnostics` を出し、終了コード 3 を返す。`unavailable` の理由は stdout の各 `checks[].message` にあるため、診断なしと区別して読む。入力・使用法などの操作エラーは stderr の JSON を確認する。
 
 上の一覧にないコマンドはこの版では未提供。検証できない場合は、利用可能なコマンドで代替した内容と未実施項目を報告する。

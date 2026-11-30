@@ -579,11 +579,11 @@ class FrameRenderer {
     this.decorations.background = background?.path ?? baseStyle?.background?.path ?? null;
     this.decorations.titleBackground = titleBackground?.path ?? null;
     if (baseStyle?.footer !== undefined) this.decorations.footerHtml = escapeHtml(baseStyle.footer);
-    for (const entry of doc.style.entries) {
-      if (entry.type === "styleFooter") {
-        this.decorations.footerHtml = this.renderInlines(entry.text);
-      }
-    }
+    // TeX の \deckfooter は後の宣言で上書きされる。先に各候補を描画すると、
+    // 上書き済みの候補からもプレビュー診断が残るため、有効な最後の候補だけを描画する。
+    const footer = [...doc.style.entries].reverse().find((entry) => entry.type === "styleFooter");
+    if (footer?.type === "styleFooter")
+      this.decorations.footerHtml = this.renderInlines(footer.text);
   }
 
   private math(tex: string, displayMode: boolean, span: SourceSpan): string {

@@ -71,12 +71,49 @@ describe("renderDeck preview diagnostics", () => {
     expect(deck.frames[0]?.html).toContain("color:ProjectInk");
   });
 
+  it("keeps the standard preview palette when TeX redefines a basic color name", () => {
+    const source = String.raw`\documentclass{beamer}
+%% preamble-extra:begin
+\definecolor{red}{HTML}{123456}
+%% preamble-extra:end
+\begin{document}\begin{frame}\textcolor{red}{redefined}\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([]);
+    expect(deck.frames[0]?.html).toContain("color:#e74c3c");
+  });
+
   it("does not treat Object prototype names as supported colors", () => {
     const source = String.raw`\begin{document}\begin{frame}\textcolor{constructor}{x}\end{frame}\end{document}`;
     const { deck, diagnostics } = renderEditingPreview(source);
 
     expect(diagnostics).toEqual([expect.objectContaining({ code: "P004" })]);
     expect(deck.frames[0]?.html).toContain("color:constructor");
+  });
+
+  it("only diagnoses the final deckfooter declaration", () => {
+    const activeColor = String.raw`\textcolor{ProjectInk}{active}`;
+    const activeFooter = String.raw`\deckfooter{${activeColor}}`;
+    const source = String.raw`\documentclass{beamer}
+%% style:begin
+\deckfooter{\textcolor{ProjectInk}{overridden}}
+${activeFooter}
+%% style:end
+\begin{document}\begin{frame}[label=clean]{Clean}body\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: "P004",
+        frame: null,
+        span: {
+          start: source.indexOf(activeColor),
+          end: source.indexOf(activeColor) + activeColor.length,
+        },
+      }),
+    ]);
+    expect(deck.frames[0]?.html).toContain("active");
+    expect(deck.frames[0]?.html).not.toContain("overridden");
   });
 
   it("reports KaTeX red error output as an informational diagnostic with the math span", () => {

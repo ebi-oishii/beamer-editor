@@ -37,7 +37,7 @@
 
 `preview-check` は保存済みの入力だけを対象にする。通常は変更フレームを `--frame` で絞る。プリアンブル、`%% style`、`.sty`、共通画像・素材を変更した場合は影響フレームを検査し、影響範囲を特定できなければデッキ全体を検査する。`--layout` は各対象フレームの先頭オーバーレイについて、部分組版画像を差し込む前の HTML をブラウザーで検査する。見た目を判断する場合は、同じ保存版の編集ビューと PDF 組版画像を見比べる。GUI 操作が要件なら、診断だけで終えず対象を実際に操作して確認する。
 
-既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザーが利用できず終了コードが 3 でも、stdout の確定済み `diagnostics` は報告する。操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
+既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザーが利用できず終了コードが 3 でも、stdout の確定済み `diagnostics` と `checks[].message` の理由を報告する。入力・使用法などの操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
 
 ## 3. アドレッシング(スライドの指し方)
 
@@ -217,7 +217,7 @@ description: >
 check の一時コンパイルと snapshot の画像確認は検証であり、成果物の書き出しとは別。
 内容量・レイアウトの変更時とキャンバス編集時の check 条件は維持する。
 
-スタイル領域、プリアンブル、`.sty`、共通素材を変更した場合は影響フレームを検査し、範囲が分からなければデッキ全体を検査する。`--layout` は保存済み入力の先頭オーバーレイを、部分組版画像を差し込む前の HTML で検査する。`--layout --json` の `checks` と `diagnostics` を確認し、`unavailable` と診断なしを区別する。終了コード 3 でも stdout に確定済み診断があれば報告する。未対応を示す情報診断だけで、PDF で有効な独自テーマや TeX 表現を失敗扱いにせず、その TeX を保持する。
+スタイル領域、プリアンブル、`.sty`、共通素材を変更した場合は影響フレームを検査し、範囲が分からなければデッキ全体を検査する。`--layout` は保存済み入力の先頭オーバーレイを、部分組版画像を差し込む前の HTML で検査する。`--layout --json` の `checks` と `diagnostics` を確認し、`unavailable` と診断なしを区別する。終了コード 3 でも stdout の確定済み診断と `checks[].message` の理由を報告する。入力・使用法などの操作エラーは stderr も確認する。未対応を示す情報診断だけで、PDF で有効な独自テーマや TeX 表現を失敗扱いにせず、その TeX を保持する。
 
 報告例: `frame custom-color: check は通過。preview-check は renderer と image-references を実施、P004(info、17:3) は独自色 ProjectInk のため PDF で確認。` ブラウザーを使えなかった場合は `layout/image-load/overflow/editable-elements は unavailable。stdout の P004(info、17:3) は確認済み、GUI 操作は未実施。` のように記録する。
 
