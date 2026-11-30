@@ -970,6 +970,13 @@ export interface CliDependencies {
     options: { flag: "wx" },
   ) => Promise<void>;
   cleanupSnapshotDirectory?: (path: string) => Promise<void>;
+  /** Test seams for verify report publication. */
+  writeVerifyFile?: (
+    path: string,
+    data: Uint8Array | string,
+    options: { flag: "wx" },
+  ) => Promise<void>;
+  cleanupVerifyDirectory?: (path: string) => Promise<void>;
 }
 
 export interface ParsedSnapshotArgs {
@@ -1316,6 +1323,15 @@ async function reserveVerifyDirectory(output: string): Promise<string> {
   return path;
 }
 
+async function cleanupReservedVerifyDirectory(
+  path: string,
+  reserved: Awaited<ReturnType<typeof lstat>>,
+) {
+  const current = await lstat(path).catch(() => undefined);
+  if (current?.dev !== reserved.dev || current.ino !== reserved.ino) return;
+  await rm(path, { recursive: true, force: true });
+}
+
 async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies): Promise<number> {
   if (parsed.error) return usageError(parsed.error, parsed.json);
   const input = parsed.input as string;
@@ -1392,6 +1408,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     try {
       const compiled = await (dependencies.compileDeckFrames ?? compileDeckFrames)({
         inputPath: input,
+        sourceSnapshot: source,
         ...(parsed.tectonic === undefined ? {} : { tectonicPath: parsed.tectonic }),
         includeImages: false,
       });
@@ -1415,9 +1432,11 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       const code =
         error && typeof error === "object" && "code" in error ? String(error.code) : "E_INTERNAL";
       compileTexFailure = code === "E_COMPILE" && isTexFailure(error);
+      const compileStatus: VerifyStatus =
+        code === "E_TECTONIC_NOT_FOUND" || code === "E_TECTONIC_VERSION" ? "unavailable" : "failed";
       checks.push({
         name: "compile",
-        status: compileTexFailure ? "failed" : "unavailable",
+        status: compileStatus,
         errors: 0,
         warnings: 0,
         infos: 0,
@@ -1449,10 +1468,14 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
 
   const wantsBrowser = parsed.layout || parsed.visual;
   let directory: string;
+  let reservation: Awaited<ReturnType<typeof lstat>>;
   try {
     directory = await reserveVerifyDirectory(output);
+    reservation = await lstat(directory);
+    if (!reservation.isDirectory()) throw new Error("出力先はディレクトリである必要があります");
   } catch (error) {
-    writeError("E_IO", `出力先を作成できません: ${errorMessage(error)}`, parsed.json);
+    const code = (error as NodeJS.ErrnoException).code === "EEXIST" ? "E_OUTPUT_EXISTS" : "E_IO";
+    writeError(code, `出力先を作成できません: ${errorMessage(error)}`, parsed.json);
     return EXIT_CODE.operationalFailure;
   }
   let browserUnavailable = false;
@@ -1641,11 +1664,20 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     },
   };
   try {
-    await writeFile(join(directory, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
+    const writeVerifyFile = dependencies.writeVerifyFile ?? writeFile;
+    await writeVerifyFile(join(directory, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
       flag: "wx",
     });
-    await writeFile(join(directory, ".deck-verify-complete"), "", { flag: "wx" });
+    await writeVerifyFile(join(directory, ".deck-verify-complete"), "", { flag: "wx" });
   } catch (error) {
+    try {
+      await (
+        dependencies.cleanupVerifyDirectory ??
+        ((path: string) => cleanupReservedVerifyDirectory(path, reservation))
+      )(directory);
+    } catch {
+      // The marker is absent when cleanup fails, so consumers still treat it as incomplete.
+    }
     writeError("E_IO", `検証結果を保存できません: ${errorMessage(error)}`, parsed.json);
     return EXIT_CODE.operationalFailure;
   }

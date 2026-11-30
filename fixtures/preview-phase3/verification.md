@@ -1,28 +1,39 @@
 # `deck verify` の比較検証
 
-[Issue #228](https://github.com/ebi-oishii/beamer-editor/issues/228) の検証に、[画像と文字の配置](canvas-review.slide.tex)と[画像読み込み](image-review.slide.tex)のデッキを使う。前者は重なり、右側のはみ出し、1 行の予定の文が収まらないケースを含む。後者はファイルの欠落と、実在する不正な PNG を含む。
+[Issue #228](https://github.com/ebi-oishii/beamer-editor/issues/228) の検証に、[画像と文字の配置](canvas-review.slide.tex)のデッキから4つの保存版を作った。Tectonic 0.17.0 と Chrome 158.0.8127.37 を使い、比較元は PR #229 の `375e271` とした。同梱スキルの版が lint に影響しないよう、デッキ、画像、相対参照先の管理プリアンブルを同じ構成で一時ディレクトリに置いた。
+
+## 保存版と目視範囲
+
+| ケース | 保存版の作り方 | 両手順で開く編集プレビュー PNG |
+| --- | --- | --- |
+| 初回 | `wrap` の `decktext` の幅を `w=0.700` にして1行に収める。`valid.png` は既存の正常画像 | `clean`、`overlap`、`overflow`、`wrap` の4枚 |
+| フレーム内だけの変更 | 初回の `wrap` の幅を `w=0.170` に戻す。TeX の差分がこのフレーム内に限られ、参照素材も同じ | `wrap` の1枚 |
+| 同名の共有画像の差し替え | フレーム内変更後の TeX を使い、`valid.png` の内容を [壊れた PNG](damaged.png) に差し替える。共通素材の変更として全体を確認 | 全4枚 |
+| フレーム挿入 | フレーム内変更後の版と正常な画像を使い、`overlap` の前に `label=inserted` のフレームを挿入する。本文は `\includegraphics[width=0.3\textwidth]{missing-inserted.png}`。挿入によって変わるフレーム番号を全体で確認 | 全5枚 |
 
 ## 比較方法
 
-同じ保存版を Tectonic 0.17.0 と Chrome 158.0.8127.37 で検査した。比較元は PR #229 の `0f972ce`。スキルの版が lint に影響しないよう、デッキ、画像、相対参照先の管理プリアンブルを、同梱スキルのない一時ディレクトリに同じ構成で置いた。
+1. 各保存版で `deck lint <file> --json`、`deck check <file> --json`、`deck preview-check <file> --layout --json` を実行する。
+2. 同じ保存版で `deck verify <file> -o <new-directory> --compile --visual --json` を実行する。フレーム内だけの変更では `--visual-frame wrap` を加える。旧 `check` に繰り返し出る lint 診断は一度だけ数え、`report.json` と旧 CLI の診断内容、重大度、位置、フレームを照合する。
+3. 両手順で表の範囲の画像を開く。旧手順の編集プレビュー目視は、比較元のレンダラー出力を別のブラウザーセッションに表示して撮影した。両手順の撮影に同じプレビュー UI と PNG の切り出し処理を使った。対応する PNG をバイト単位で照合する。
+4. `wrap` の変更前後は `deck snapshot <file> -o <new-directory> --frame wrap` でも確認する。編集プレビューの画像は先頭オーバーレイで、部分組版画像を差し込む前の表示を撮影する。
 
-1. 比較元で `deck lint <file> --json`、`deck check <file> --json`、`deck preview-check <file> --layout --json` を実行する。
-2. 同じ入力で `deck verify <file> -o <new-directory> --compile --visual --json` を実行し、`report.json` を比較元の構造化診断と照合する。旧 `check` に繰り返し出る lint 診断は一度だけ照合する。
-3. 初回は全 PNG を確認する。影響が確定した再確認を想定し、別の新規出力先で `--visual-frame wrap` または `--visual-frame missing` を指定する。全体版と機械診断、終了コード、該当フレームの PNG が一致することを確認する。
-4. 折り返しは `deck snapshot <file> -o <new-directory> --frame wrap` でも確認する。`deck verify` の画像は先頭オーバーレイの編集プレビューで、部分組版画像を差し込む前の状態を撮影する。
-
-ログ量は、エージェントが通常読む CLI 結果の stdout と stderr の合計 UTF-8 バイト数で比較する。画像数は目視で開く編集プレビュー PNG の枚数で、従来の全ページ確認も同じ編集プレビューの画像を基準にする。往復数は機械検査のコマンド結果を受け取る回数で数える。必要時の詳細参照と PDF 組版画像の確認は、この測定の外で共通して行う。
+ログ量は機械検査コマンドの stdout と stderr の合計 UTF-8 バイト数、往復数はその結果を受け取る回数で数える。共通の PDF 目視と、必要時に開く詳細レポートは別途確認する。
 
 ## 結果
 
-| 比較対象 | 旧 CLI 3 コマンド | `verify` 全画像 | `verify` 選択画像 |
-| --- | ---: | ---: | ---: |
-| 画像と文字の配置のログ | 3,921 B | 2,316 B | 1,864 B |
-| 画像読み込みのログ | 7,692 B | 1,998 B | 1,703 B |
-| ログ合計 | 11,613 B | 4,314 B | 3,567 B |
-| 開く画像数の合計 | 7 | 7 | 2 |
-| 機械検査結果を受け取る回数の合計 | 6 | 2 | 2 |
+| ケース | 旧 CLI のログ | `verify` のログ | 旧手順の PNG | `verify` の PNG |
+| --- | ---: | ---: | ---: | ---: |
+| 初回 | 3,921 B | 2,040 B | 4 | 4 |
+| フレーム内だけの変更 | 3,921 B | 1,711 B | 1 | 1 |
+| 同名の共有画像の差し替え | 8,973 B | 2,138 B | 4 | 4 |
+| フレーム挿入 | 8,640 B | 2,081 B | 5 | 5 |
+| 合計 | 25,455 B | 7,970 B | 14 | 14 |
 
-- `overlap` (2 枚目) は `canvas-overlap` の info が一致し、PNG で図と文字が重なっていることを確認した。`overflow` (3 枚目) は `L012`、`canvas-overflow`、`B002` の warning が一致し、PNG で図が右端で切れていることを確認した。`wrap` (4 枚目) には機械診断がなく、編集プレビューと PDF 組版の画像を開くと、1 行の予定の文が 3 行に折り返していた。
-- `missing` (2 枚目) は `L004` と `B001`、`damaged` (3 枚目) は `B001` が一致した。それぞれの PNG で画像が表示されないことを確認した。組版の `E_COMPILE` と lint エラーによる終了コード 2 を維持し、`compile` は `failed`、後続の `tex-layout` は `not-run`、ブラウザー検査と画像取得は `completed` と記録された。
-- `verify` の全画像版と選択画像版で機械検査の状態と詳細診断を照合した。PNG は 971 × 546 px で、選択した画像は全画像版の同じフレームとバイト単位で一致した。
+4ケースの機械診断は一致し、機械検査結果を受け取る回数は12回から4回になった。同じ範囲の PNG は全て 971 × 546 px で、両手順でバイト単位で一致した。目視対象は両手順とも14枚だった。`verify` はフレーム内だけの再確認で1枚を指定でき、共通素材の変更や挿入後は全体撮影に戻せる。
+
+- 初回の `overlap` では図と文字の重なりを目視し、`canvas-overlap` の info を確認した。`overflow` では右端で図が切れ、`L012`、`canvas-overflow`、`B002` の warning が出た。
+- `wrap` は編集プレビューと PDF の両方で1行から3行に折り返した。対象フレームに機械診断はなかった。
+- 同名の画像を差し替えると `overlap` と `overflow` の画像が消え、どちらも `L015` と `B001` が出た。
+- 挿入後の2枚目 `inserted` は画像が欠落し、`L004` と `B001` が出た。`wrap` は4枚目から5枚目に移り、4枚目は `overflow` になった。
+- 旧 `check` が `E_COMPILE` と lint エラーを返した2ケースでは、`verify` も終了コード2を返した。`compile` は `failed`、`tex-layout` は `not-run`、ブラウザー検査と画像取得は `completed` だった。

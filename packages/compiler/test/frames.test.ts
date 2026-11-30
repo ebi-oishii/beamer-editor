@@ -398,7 +398,11 @@ describe("compileDeckFrames", () => {
       { kind: "overfull-vbox", excessPt: 1, frame: null, sourceLines: { start: 99, end: 99 } },
       { kind: "overfull-vbox", excessPt: 3, frame: null, sourceLines: null },
     ]);
-    const analysisOnly = await compileDeckFrames({ inputPath, includeImages: false }, { runner });
+    await writeFile(inputPath, "\\documentclass{beamer}\\begin{document}changed\\end{document}");
+    const analysisOnly = await compileDeckFrames(
+      { inputPath, sourceSnapshot: deck, includeImages: false },
+      { runner },
+    );
     expect(analysisOnly.frames.map((frame) => frame.images)).toEqual([[], []]);
     expect(analysisOnly.warnings).toEqual(value.warnings);
     expect(value.layoutDiagnostics).toEqual([]);

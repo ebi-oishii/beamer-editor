@@ -180,6 +180,69 @@ describe("deck verify", () => {
     }
   });
 
+  it("passes its saved source snapshot to compilation when the file changes", async () => {
+    const saved = deck("\\begin{frame}[label=saved]{Saved}Text\\end{frame}");
+    const source = await fixture("verify-snapshot.tex", saved);
+    const output = join(await temporaryDirectory(), "verify-snapshot");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--compile", "--json"], {
+          compileDeckFrames: async (request) => {
+            expect(request.sourceSnapshot).toBe(saved);
+            await writeFile(
+              source.path,
+              deck("\\begin{frame}[label=changed]{Changed}Text\\end{frame}"),
+            );
+            return {
+              engineVersion: "test",
+              frames: [
+                {
+                  address: { number: 1, label: "saved" },
+                  span: {
+                    start: saved.indexOf("\\begin{frame}"),
+                    end: saved.indexOf("\\end{frame}") + 11,
+                  },
+                  images: [],
+                },
+              ],
+              warnings: [],
+              layoutDiagnostics: [],
+            };
+          },
+        }),
+      ).toBe(EXIT_CODE.success);
+      const report = JSON.parse(await readFile(join(output, "report.json"), "utf8"));
+      expect(report.scope.frames).toEqual([{ number: 1, label: "saved" }]);
+      expect(await readFile(source.path, "utf8")).toContain("label=changed");
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it.each([
+    ["E_COMPILE", "failed"],
+    ["E_TECTONIC_NOT_FOUND", "unavailable"],
+    ["E_TECTONIC_VERSION", "unavailable"],
+  ] as const)("classifies %s as %s", async (code, status) => {
+    const source = await fixture("verify-status.tex", deck("\\begin{frame}{One}Text\\end{frame}"));
+    const output = join(await temporaryDirectory(), `verify-${code}`);
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--compile", "--json"], {
+          compileDeckFrames: async () => Promise.reject(new PdfExportError(code, "failed")),
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const summary = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(
+        summary.checks.find((check: { name: string }) => check.name === "compile"),
+      ).toMatchObject({ status });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it("rejects a visual selector before reserving output or compiling", async () => {
     const source = await fixture(
       "verify-selector.tex",
@@ -258,6 +321,35 @@ describe("deck verify", () => {
         ),
       ).toBe(true);
     } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it.each([
+    "report.json",
+    ".deck-verify-complete",
+  ])("cleans its unpublished directory after %s publication fails", async (failedName) => {
+    const source = await fixture(
+      "verify-publication.tex",
+      deck("\\begin{frame}{One}Text\\end{frame}"),
+    );
+    const output = join(await temporaryDirectory(), "verify-publication");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--json"], {
+          writeVerifyFile: async (path, data, options) => {
+            if (basename(path) === failedName) throw new Error("write failed");
+            await writeFile(path, data, options);
+          },
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(existsSync(output)).toBe(false);
+      expect(await run(["verify", source.path, "-o", output, "--json"])).toBe(EXIT_CODE.success);
+      expect(existsSync(join(output, ".deck-verify-complete"))).toBe(true);
+    } finally {
+      stderr.mockRestore();
       stdout.mockRestore();
     }
   });

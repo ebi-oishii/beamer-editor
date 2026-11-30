@@ -969,6 +969,8 @@ export function frameSelectorFromAddress(value: string): FrameSelector {
 
 export interface CompileDeckFramesRequest {
   inputPath: string;
+  /** Saved top-level TeX source. Relative dependencies still resolve from inputPath. */
+  sourceSnapshot?: string;
   tectonicPath?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1503,9 +1505,11 @@ export async function compileDeckFrames(
     DEFAULT_DECK_IMAGE_DIMENSION_LIMIT,
     "maxImageDimension",
   );
-  const source = await readFile(inputPath, "utf8").catch((error: unknown) => {
-    throw new PdfExportError("E_INPUT", `入力 TeX を読み込めません: ${request.inputPath}`, error);
-  });
+  const source =
+    request.sourceSnapshot ??
+    (await readFile(inputPath, "utf8").catch((error: unknown) => {
+      throw new PdfExportError("E_INPUT", `入力 TeX を読み込めません: ${request.inputPath}`, error);
+    }));
   const frames = measuredFrames(source);
   if (frames.length === 0)
     throw new PdfExportError("E_INPUT", "入力 TeX に frame 環境がありません");
