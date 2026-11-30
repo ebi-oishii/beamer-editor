@@ -18,6 +18,7 @@
     "@beamer-editor/ui": "workspace:*",
     "esbuild": "^0.28.1",
     "katex": "^0.16.47",
+    "koffi": "3.3.8",
     "pdfjs-dist": "6.3.289"
   },
   "devDependencies": {

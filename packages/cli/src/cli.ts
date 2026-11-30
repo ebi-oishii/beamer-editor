@@ -17,18 +17,7 @@
  * | 3 | 操作失敗 (E_USAGE / E_IO / E_INTERNAL / 取得不能な font など) |
  */
 
-import { constants } from "node:fs";
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -82,6 +71,7 @@ import {
 import { InitError, initDeck, updateManagedPreamble } from "./init.ts";
 import { nodePdfRasterizer } from "./pdf-rasterizer.ts";
 import type { inspectSavedPreview } from "./preview-layout.ts";
+import { RenameNoReplaceError, renameNoReplace } from "./rename-no-replace.ts";
 import { skillLintOptions } from "./skill.ts";
 
 /** 既定で取得する標準フォント(theme-design.md §4)。 */
@@ -1324,11 +1314,6 @@ function verifyImageName(frame: number): string {
   return `frame-${String(frame).padStart(6, "0")}.png`;
 }
 
-async function ownsVerifyDirectory(path: string, reserved: Awaited<ReturnType<typeof lstat>>) {
-  const current = await lstat(path).catch(() => undefined);
-  return current?.isDirectory() && current.dev === reserved.dev && current.ino === reserved.ino;
-}
-
 async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies): Promise<number> {
   if (parsed.error) return usageError(parsed.error, parsed.json);
   const input = parsed.input as string;
@@ -1651,7 +1636,6 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     },
   };
   let staging: string | undefined;
-  let reservation: Awaited<ReturnType<typeof lstat>> | undefined;
   const marker = ".deck-verify-complete";
   try {
     staging = await mkdtemp(join(outputParent, ".deck-verify-stage-"));
@@ -1663,28 +1647,12 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     });
     await writeVerifyFile(join(staging, marker), "", { flag: "wx" });
 
-    // Claim the final path only after staging is complete. A directory rename could replace
-    // an empty directory created by a concurrent writer on POSIX.
-    try {
-      await mkdir(output);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
-      return EXIT_CODE.operationalFailure;
-    }
-    reservation = await lstat(output);
-    // Readers use the marker to recognize a finished publication.
-    for (const file of [...imageBuffers.map((image) => image.file), "report.json", marker]) {
-      if (!(await ownsVerifyDirectory(output, reservation)))
-        throw new Error("出力先が公開中に置き換えられました");
-      await copyFile(join(staging, file), join(output, file), constants.COPYFILE_EXCL);
-    }
-    if (!(await ownsVerifyDirectory(output, reservation)))
-      throw new Error("出力先が公開中に置き換えられました");
+    await renameNoReplace(staging, output);
+    staging = undefined;
   } catch (error) {
-    if (reservation && (await ownsVerifyDirectory(output, reservation)))
-      await rm(output, { recursive: true, force: true }).catch(() => undefined);
-    writeError("E_IO", `検証結果を保存できません: ${errorMessage(error)}`, parsed.json);
+    if (error instanceof RenameNoReplaceError && error.code === "EEXIST")
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+    else writeError("E_IO", `検証結果を保存できません: ${errorMessage(error)}`, parsed.json);
     return EXIT_CODE.operationalFailure;
   } finally {
     if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);

@@ -365,6 +365,31 @@ describe("deck verify", () => {
       stdout.mockRestore();
     }
   });
+  it("preserves a target created while artifacts are staged", async () => {
+    const source = await fixture("verify-race.tex", deck("\\begin{frame}{One}Text\\end{frame}"));
+    const output = join(await temporaryDirectory(), "verify-race");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--json"], {
+          writeVerifyFile: async (path, data, options) => {
+            await writeFile(path, data, options);
+            if (basename(path) === ".deck-verify-complete") {
+              await mkdir(output);
+              await writeFile(join(output, "sentinel"), "keep\n");
+            }
+          },
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_OUTPUT_EXISTS" },
+      });
+      expect(await readFile(join(output, "sentinel"), "utf8")).toBe("keep\n");
+      expect(existsSync(join(output, ".deck-verify-complete"))).toBe(false);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
   it("discards a partially written PNG and permits a retry at the same output", async () => {
     const source = await fixture(
       "verify-partial-png.tex",

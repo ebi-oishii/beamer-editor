@@ -6,6 +6,8 @@ allowBuilds:
   '@vscode/vsce-sign': false
   esbuild: true
   keytar: false
+  # deck verify は Koffi の事前ビルド済みバイナリを利用する。
+  koffi: false
 packageExtensions:
   # vsce の依存 @azure/identity が tslib を宣言し忘れており、pnpm の厳格な
   # node_modules では解決できない(vsce package が起動時に落ちる)ため補う
