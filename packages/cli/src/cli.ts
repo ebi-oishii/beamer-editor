@@ -17,7 +17,18 @@
  * | 3 | 操作失敗 (E_USAGE / E_IO / E_INTERNAL / 取得不能な font など) |
  */
 
-import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -970,13 +981,12 @@ export interface CliDependencies {
     options: { flag: "wx" },
   ) => Promise<void>;
   cleanupSnapshotDirectory?: (path: string) => Promise<void>;
-  /** Test seams for verify report publication. */
+  /** Test seam for writing verify artifacts to staging. */
   writeVerifyFile?: (
     path: string,
     data: Uint8Array | string,
     options: { flag: "wx" },
   ) => Promise<void>;
-  cleanupVerifyDirectory?: (path: string) => Promise<void>;
 }
 
 export interface ParsedSnapshotArgs {
@@ -1314,31 +1324,29 @@ function verifyImageName(frame: number): string {
   return `frame-${String(frame).padStart(6, "0")}.png`;
 }
 
-async function reserveVerifyDirectory(output: string): Promise<string> {
-  const parent = await realpath(dirname(output));
-  if (!(await stat(parent)).isDirectory())
-    throw new Error("出力先の親はディレクトリである必要があります");
-  const path = join(parent, basename(output));
-  await mkdir(path);
-  return path;
-}
-
-async function cleanupReservedVerifyDirectory(
-  path: string,
-  reserved: Awaited<ReturnType<typeof lstat>>,
-) {
+async function ownsVerifyDirectory(path: string, reserved: Awaited<ReturnType<typeof lstat>>) {
   const current = await lstat(path).catch(() => undefined);
-  if (current?.dev !== reserved.dev || current.ino !== reserved.ino) return;
-  await rm(path, { recursive: true, force: true });
+  return current?.isDirectory() && current.dev === reserved.dev && current.ino === reserved.ino;
 }
 
 async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies): Promise<number> {
   if (parsed.error) return usageError(parsed.error, parsed.json);
   const input = parsed.input as string;
   const displayOutput = parsed.output as string;
-  const output = resolve(displayOutput);
-  if (await pathExists(output)) {
-    writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+  let output: string;
+  let outputParent: string;
+  try {
+    const resolvedOutput = resolve(displayOutput);
+    outputParent = await realpath(dirname(resolvedOutput));
+    if (!(await stat(outputParent)).isDirectory())
+      throw new Error("出力先の親はディレクトリである必要があります");
+    output = join(outputParent, basename(resolvedOutput));
+    if (await pathExists(output)) {
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+      return EXIT_CODE.operationalFailure;
+    }
+  } catch (error) {
+    writeError("E_IO", `出力先を作成できません: ${errorMessage(error)}`, parsed.json);
     return EXIT_CODE.operationalFailure;
   }
   let source: string;
@@ -1467,18 +1475,8 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
   );
 
   const wantsBrowser = parsed.layout || parsed.visual;
-  let directory: string;
-  let reservation: Awaited<ReturnType<typeof lstat>>;
-  try {
-    directory = await reserveVerifyDirectory(output);
-    reservation = await lstat(directory);
-    if (!reservation.isDirectory()) throw new Error("出力先はディレクトリである必要があります");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code === "EEXIST" ? "E_OUTPUT_EXISTS" : "E_IO";
-    writeError(code, `出力先を作成できません: ${errorMessage(error)}`, parsed.json);
-    return EXIT_CODE.operationalFailure;
-  }
   let browserUnavailable = false;
+  const imageBuffers: Array<{ file: string; png: Uint8Array }> = [];
   const imageFiles: Array<{
     number: number;
     label: string | null;
@@ -1528,50 +1526,39 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
           infos: 0,
         });
       } else if (parsed.visual && layout.status === "completed") {
-        try {
-          for (const image of layout.images ?? []) {
-            const file = verifyImageName(image.frame);
-            await writeFile(join(directory, file), image.png, { flag: "wx" });
-            const address = frameAddresses.find((frame) => frame.number === image.frame);
-            imageFiles.push({
-              number: image.frame,
-              label: address?.label ?? null,
-              file,
-              width: image.width,
-              height: image.height,
-              bytes: image.png.byteLength,
-            });
-          }
-          if (layout.captureError !== undefined) {
-            checks.push({
-              name: "visual",
-              status: "failed",
-              errors: 0,
-              warnings: 0,
-              infos: 0,
-              reason: layout.captureError,
-            });
-          } else if (imageFiles.length !== requestedImages.length) {
-            checks.push({
-              name: "visual",
-              status: "failed",
-              errors: 0,
-              warnings: 0,
-              infos: 0,
-              reason: "画像をすべて取得できませんでした",
-            });
-          } else
-            checks.push({ name: "visual", status: "completed", errors: 0, warnings: 0, infos: 0 });
-        } catch (error) {
+        for (const image of layout.images ?? []) {
+          const file = verifyImageName(image.frame);
+          imageBuffers.push({ file, png: image.png });
+          const address = frameAddresses.find((frame) => frame.number === image.frame);
+          imageFiles.push({
+            number: image.frame,
+            label: address?.label ?? null,
+            file,
+            width: image.width,
+            height: image.height,
+            bytes: image.png.byteLength,
+          });
+        }
+        if (layout.captureError !== undefined) {
           checks.push({
             name: "visual",
             status: "failed",
             errors: 0,
             warnings: 0,
             infos: 0,
-            reason: errorMessage(error),
+            reason: layout.captureError,
           });
-        }
+        } else if (imageFiles.length !== requestedImages.length) {
+          checks.push({
+            name: "visual",
+            status: "failed",
+            errors: 0,
+            warnings: 0,
+            infos: 0,
+            reason: "画像をすべて取得できませんでした",
+          });
+        } else
+          checks.push({ name: "visual", status: "completed", errors: 0, warnings: 0, infos: 0 });
       } else if (parsed.visual)
         checks.push({
           name: "visual",
@@ -1663,23 +1650,44 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       images: imageFiles.map((image) => ({ ...image, file: join(displayOutput, image.file) })),
     },
   };
+  let staging: string | undefined;
+  let reservation: Awaited<ReturnType<typeof lstat>> | undefined;
+  const marker = ".deck-verify-complete";
   try {
+    staging = await mkdtemp(join(outputParent, ".deck-verify-stage-"));
     const writeVerifyFile = dependencies.writeVerifyFile ?? writeFile;
-    await writeVerifyFile(join(directory, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
+    for (const image of imageBuffers)
+      await writeVerifyFile(join(staging, image.file), image.png, { flag: "wx" });
+    await writeVerifyFile(join(staging, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
       flag: "wx",
     });
-    await writeVerifyFile(join(directory, ".deck-verify-complete"), "", { flag: "wx" });
-  } catch (error) {
+    await writeVerifyFile(join(staging, marker), "", { flag: "wx" });
+
+    // Claim the final path only after staging is complete. A directory rename could replace
+    // an empty directory created by a concurrent writer on POSIX.
     try {
-      await (
-        dependencies.cleanupVerifyDirectory ??
-        ((path: string) => cleanupReservedVerifyDirectory(path, reservation))
-      )(directory);
-    } catch {
-      // The marker is absent when cleanup fails, so consumers still treat it as incomplete.
+      await mkdir(output);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+      return EXIT_CODE.operationalFailure;
     }
+    reservation = await lstat(output);
+    // Readers use the marker to recognize a finished publication.
+    for (const file of [...imageBuffers.map((image) => image.file), "report.json", marker]) {
+      if (!(await ownsVerifyDirectory(output, reservation)))
+        throw new Error("出力先が公開中に置き換えられました");
+      await copyFile(join(staging, file), join(output, file), constants.COPYFILE_EXCL);
+    }
+    if (!(await ownsVerifyDirectory(output, reservation)))
+      throw new Error("出力先が公開中に置き換えられました");
+  } catch (error) {
+    if (reservation && (await ownsVerifyDirectory(output, reservation)))
+      await rm(output, { recursive: true, force: true }).catch(() => undefined);
     writeError("E_IO", `検証結果を保存できません: ${errorMessage(error)}`, parsed.json);
     return EXIT_CODE.operationalFailure;
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
   if (parsed.json) process.stdout.write(`${JSON.stringify(summary)}\n`);
   else {

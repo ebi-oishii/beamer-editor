@@ -284,7 +284,12 @@ describe("deck verify", () => {
   });
 
   it("keeps a completed layout separate from a failed visual capture", async () => {
-    const source = await fixture("verify-capture.tex", deck("\\begin{frame}{One}Text\\end{frame}"));
+    const source = await fixture(
+      "verify-capture.tex",
+      deck(String.raw`\begin{frame}[label=one]{One}Text\end{frame}
+\begin{frame}[label=two]{Two}\includegraphics{missing.png}\end{frame}`),
+    );
+    const png = Uint8Array.of(137, 80, 78, 71);
     const output = join(await temporaryDirectory(), "verify-capture");
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
@@ -292,7 +297,8 @@ describe("deck verify", () => {
         await run(["verify", source.path, "-o", output, "--visual", "--json"], {
           inspectSavedPreview: async () => ({
             status: "completed",
-            findings: [],
+            findings: [{ code: "B001", frame: 2 }],
+            images: [{ frame: 1, width: 1, height: 1, png }],
             captureError: "screenshot failed",
           }),
         }),
@@ -313,6 +319,12 @@ describe("deck verify", () => {
       expect(summary.checks.some((check: { reason?: string }) => check.reason !== undefined)).toBe(
         false,
       );
+      expect(summary.diagnostics).toContainEqual(
+        expect.objectContaining({ code: "B001", frame: { number: 2, label: "two" } }),
+      );
+      expect(await readFile(join(output, "frame-000001.png"))).toEqual(Buffer.from(png));
+      expect(await readdir(output)).toHaveLength(3);
+      expect(existsSync(join(output, ".deck-verify-complete"))).toBe(true);
       const report = JSON.parse(await readFile(join(output, "report.json"), "utf8"));
       expect(
         report.checks.some(
@@ -348,6 +360,89 @@ describe("deck verify", () => {
       expect(existsSync(output)).toBe(false);
       expect(await run(["verify", source.path, "-o", output, "--json"])).toBe(EXIT_CODE.success);
       expect(existsSync(join(output, ".deck-verify-complete"))).toBe(true);
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
+  });
+  it("discards a partially written PNG and permits a retry at the same output", async () => {
+    const source = await fixture(
+      "verify-partial-png.tex",
+      deck("\\begin{frame}{One}Text\\end{frame}"),
+    );
+    const parent = await temporaryDirectory();
+    const output = join(parent, "result");
+    const png = Uint8Array.of(137, 80, 78, 71);
+    const args = ["verify", source.path, "-o", output, "--visual", "--json"];
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
+      status: "completed",
+      findings: [],
+      images: [{ frame: 1, width: 1, height: 1, png }],
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(args, {
+          inspectSavedPreview,
+          writeVerifyFile: async (path, data, options) => {
+            if (basename(path) === "frame-000001.png") {
+              await writeFile(path, png.subarray(0, 2), options);
+              throw Object.assign(new Error("file too large"), { code: "EFBIG" });
+            }
+            await writeFile(path, data, options);
+          },
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_IO" },
+      });
+      expect(stdout).not.toHaveBeenCalled();
+      expect(await readdir(parent)).toEqual([]);
+
+      expect(await run(args, { inspectSavedPreview })).toBe(EXIT_CODE.success);
+      expect(await readFile(join(output, "frame-000001.png"))).toEqual(Buffer.from(png));
+      expect((await readdir(output)).sort()).toEqual([
+        ".deck-verify-complete",
+        "frame-000001.png",
+        "report.json",
+      ]);
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
+  });
+
+  it.each([
+    false,
+    true,
+  ])("leaves a destination created during browser inspection untouched (populated %s)", async (populated) => {
+    const source = await fixture(
+      "verify-late-output.tex",
+      deck("\\begin{frame}{One}Text\\end{frame}"),
+    );
+    const parent = await temporaryDirectory();
+    const output = join(parent, "result");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "-o", output, "--layout", "--json"], {
+          inspectSavedPreview: async () => {
+            await mkdir(output);
+            if (populated) await writeFile(join(output, "keep.txt"), "preserve contents");
+            return { status: "completed", findings: [] };
+          },
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_OUTPUT_EXISTS" },
+      });
+      expect(stdout).not.toHaveBeenCalled();
+      expect(await readdir(parent)).toEqual(["result"]);
+      expect(await readdir(output)).toEqual(populated ? ["keep.txt"] : []);
+      if (populated)
+        expect(await readFile(join(output, "keep.txt"), "utf8")).toBe("preserve contents");
     } finally {
       stderr.mockRestore();
       stdout.mockRestore();

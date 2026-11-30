@@ -97,7 +97,7 @@ pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro
 
 ### 検証結果の要約と編集プレビュー画像
 
-`deck verify` は、保存済みのデッキに対する lint と編集プレビュー診断を `report.json` にまとめます。`--compile` は同じ入力へ `deck check` 相当の実コンパイルを一度だけ加え、`--layout` は全フレームをブラウザーで検査します。`--visual` は `--layout` を含み、同じブラウザー処理からフレームごとの PNG を保存します。出力先には親が存在する新規ディレクトリを指定します。詳細レポートと取得済みの画像の保存が終わると `.deck-verify-complete` が置かれます。検査の成否は要約で確認します。
+`deck verify` は、保存済みのデッキに対する lint と編集プレビュー診断を `report.json` にまとめます。`--compile` は同じ入力へ `deck check` 相当の実コンパイルを一度だけ加え、`--layout` は全フレームをブラウザーで検査します。`--visual` は `--layout` を含み、同じブラウザー処理からフレームごとの PNG を保存します。出力先には親が存在する新規ディレクトリを指定します。レポートと取得済みの画像を一時ディレクトリに保存してから出力先を確保し、最後に `.deck-verify-complete` を配置します。検査の成否は要約で確認します。ブラウザーでの撮影に失敗した場合も、確定済みの診断と取得できた画像を保存します。ファイルを保存できなかった場合は終了コード 3 で、原因を解消すると同じ出力先を指定して再試行できます。
 
 ```bash
 pnpm --silent --dir packages/cli deck verify talk.slide.tex -o /tmp/talk-verify --compile --visual --json
