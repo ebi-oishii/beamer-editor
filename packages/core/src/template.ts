@@ -14,7 +14,13 @@
  * だけを行い、ファイルの解決・読み込み・存在確認はホスト(VS Code 拡張・CLI)が担う。
  */
 
-import type { DeckDocument, SourceSpan, StyleColorRole } from "./ast.js";
+import type {
+  DeckDocument,
+  SourceSpan,
+  StyleBackgroundNode,
+  StyleColorRole,
+  StyleLogoNode,
+} from "./ast.js";
 
 // ---------------------------------------------------------------------------
 // 参照の抽出
@@ -158,6 +164,10 @@ export interface TemplateStatus {
   missingImages: string[];
 }
 
+export function missingTemplateImageMessage(templatePath: string, image: string): string {
+  return `テンプレート ${templatePath} が参照する画像 ${image} が見つかりません(デッキのディレクトリ基準)`;
+}
+
 // ---------------------------------------------------------------------------
 // プレビュー用スタイルの抽出(標準の Beamer 記法から、近似できるものだけ)
 // ---------------------------------------------------------------------------
@@ -238,6 +248,21 @@ export interface PreviewBlockStyle {
    * `\useinnertheme[shadow]{rounded}`。書かれていなければ持たない(既定の角形)。
    */
   shape?: { rounded: boolean; shadow: boolean };
+}
+
+/** The last declaration for each image slot overrides the base style and earlier declarations. */
+export function styleImageOverrides(doc: DeckDocument) {
+  let logo: StyleLogoNode | undefined;
+  let background: StyleBackgroundNode | undefined;
+  let titleBackground: StyleBackgroundNode | undefined;
+  for (const entry of doc.style.entries) {
+    if (entry.type === "styleLogo") logo = entry;
+    if (entry.type === "styleBackground") {
+      if (entry.slot === "title") titleBackground = entry;
+      else background = entry;
+    }
+  }
+  return { logo, background, titleBackground };
 }
 
 const XCOLOR_BASE: Record<string, string> = {
@@ -371,10 +396,13 @@ function widthOption(options: string | undefined): LengthSpec | null {
 }
 
 /** `\includegraphics[opts]{path}` を全て返す。 */
-function includeGraphics(text: string): { path: string; options: string | undefined }[] {
+function includeGraphics(
+  text: string,
+): { path: string; options: string | undefined; index: number }[] {
   return [...text.matchAll(/\\includegraphics\*?\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}/g)].map((m) => ({
     path: (m[2] as string).trim(),
     options: m[1],
+    index: m.index ?? 0,
   }));
 }
 
@@ -416,7 +444,13 @@ function* commandGroups(
   text: string,
   command: string,
   count: number,
-): Generator<{ index: number; starred: boolean; options: string | undefined; groups: string[] }> {
+): Generator<{
+  index: number;
+  end: number;
+  starred: boolean;
+  options: string | undefined;
+  groups: string[];
+}> {
   const pattern = new RegExp(`\\\\${command}\\*?(?=\\s*[\\[{])`, "g");
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0;
@@ -438,7 +472,8 @@ function* commandGroups(
       groups.push(group.body);
       cursor = group.next;
     }
-    if (groups.length === count) yield { index, starred: match[0].endsWith("*"), options, groups };
+    if (groups.length === count)
+      yield { index, end: cursor, starred: match[0].endsWith("*"), options, groups };
   }
 }
 
@@ -505,7 +540,10 @@ function expandMacroPath(imagePath: string, text: string): string {
  * \pgfdeclareimage + \pgfuseimage、\usebackgroundtemplate / \setbeamertemplate{background canvas}。
  * ツールの語彙(\deckcolor 等)が書かれていればそれも読む。それ以外は PDF 専用。
  */
-export function extractPreviewStyle(source: string): PreviewStyle {
+export function extractPreviewStyle(
+  source: string,
+  imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
+): PreviewStyle {
   const text = blankComments(source);
   const style: PreviewStyle = { colors: {}, fonts: {} };
 
@@ -606,35 +644,42 @@ export function extractPreviewStyle(source: string): PreviewStyle {
   };
 
   // ロゴ(既定テーマは右下に置く)
-  for (const { groups } of commandGroups(text, "logo", 1)) {
+  for (const { index, end, groups } of commandGroups(text, "logo", 1)) {
     const image = imageIn(groups[0] as string);
-    if (image) style.logo = { path: image.path, placement: { kind: "corner", width: image.width } };
+    if (image) {
+      style.logo = { path: image.path, placement: { kind: "corner", width: image.width } };
+      if (imageSpans) imageSpans.logo = { start: index, end };
+    }
   }
 
   // 背景画像。TeX では後の指定が勝つので、コマンドの種類をまたいでソース順に並べて最後を採る。
-  const backgrounds: { index: number; path: string }[] = [];
-  for (const { index, groups } of commandGroups(text, "usebackgroundtemplate", 1)) {
+  const backgrounds: { index: number; end: number; path: string }[] = [];
+  for (const { index, end, groups } of commandGroups(text, "usebackgroundtemplate", 1)) {
     const image = imageIn(groups[0] as string);
-    if (image) backgrounds.push({ index, path: image.path });
+    if (image) backgrounds.push({ index, end, path: image.path });
   }
-  for (const { index, groups } of commandGroups(text, "setbeamertemplate", 2)) {
+  for (const { index, end, groups } of commandGroups(text, "setbeamertemplate", 2)) {
     const [key, body] = groups as [string, string];
     const name = key.trim();
     if (name !== "background canvas" && name !== "background") continue;
     const image = imageIn(body);
-    if (image) backgrounds.push({ index, path: image.path });
+    if (image) backgrounds.push({ index, end, path: image.path });
   }
   // \addtobeamertemplate{background}{前}{後}: 前後どちらかに画像があれば背景とみなす(後を優先)。
-  for (const { index, groups } of commandGroups(text, "addtobeamertemplate", 3)) {
+  for (const { index, end, groups } of commandGroups(text, "addtobeamertemplate", 3)) {
     const [key, pre, post] = groups as [string, string, string];
     const name = key.trim();
     if (name !== "background canvas" && name !== "background") continue;
     const image = imageIn(post) ?? imageIn(pre);
-    if (image) backgrounds.push({ index, path: image.path });
+    if (image) backgrounds.push({ index, end, path: image.path });
   }
   backgrounds.sort((a, b) => a.index - b.index);
   const lastBackground = backgrounds.at(-1);
-  if (lastBackground) style.background = { path: lastBackground.path };
+  if (lastBackground) {
+    style.background = { path: lastBackground.path };
+    if (imageSpans)
+      imageSpans.background = { start: lastBackground.index, end: lastBackground.end };
+  }
 
   // ツールの語彙が .sty に書かれている場合(theme-design.md §2)
   for (const { groups } of commandGroups(text, "deckcolor", 2)) {
@@ -650,7 +695,7 @@ export function extractPreviewStyle(source: string): PreviewStyle {
       style.fonts[slot.trim() as "main" | "mono"] = family.trim();
     }
   }
-  for (const { options, groups } of commandGroups(text, "decklogo", 1)) {
+  for (const { index, end, options, groups } of commandGroups(text, "decklogo", 1)) {
     const position = { x: 0, y: 0, width: 0.1 };
     for (const part of (options ?? "").split(",")) {
       const [k, v] = part.split("=").map((s) => s.trim());
@@ -663,10 +708,14 @@ export function extractPreviewStyle(source: string): PreviewStyle {
       path: (groups[0] as string).trim(),
       placement: { kind: "canvas", ...position },
     };
+    if (imageSpans) imageSpans.logo = { start: index, end };
   }
-  for (const { options, groups } of commandGroups(text, "deckbackground", 1)) {
+  for (const { index, end, options, groups } of commandGroups(text, "deckbackground", 1)) {
     // [title](表紙だけの背景)は土台スタイルでは扱わない(全スライドの背景だけを持つ)。
-    if ((options ?? "").trim() === "") style.background = { path: (groups[0] as string).trim() };
+    if ((options ?? "").trim() === "") {
+      style.background = { path: (groups[0] as string).trim() };
+      if (imageSpans) imageSpans.background = { start: index, end };
+    }
   }
   for (const { groups } of commandGroups(text, "deckfooter", 1)) {
     style.footer = (groups[0] as string).trim();
@@ -722,4 +771,26 @@ export function templateImagePaths(source: string): string[] {
     paths.add(expandMacroPath((groups[1] as string).trim(), text));
   }
   return [...paths];
+}
+
+/** Paths used exclusively by direct background declarations in a declarative theme. */
+export function templateBackgroundImagePaths(source: string): string[] {
+  if (source.includes("^^")) return [];
+  const text = blankComments(source);
+  const declarations =
+    /(?:(\\AtBeginDocument)\s*\{\s*)?\\setbeamertemplate\s*\{(background(?: canvas)?|title page)\}\s*\{\s*\\includegraphics\*?\s*(?:\[[^\]{}]*\]\s*)?\{([^{}\\#]+)\}\s*\}(\s*\})?/g;
+  const decoration = new Set<string>();
+  const opaque = new Set<string>();
+  // Only recognize commands that store a template. Any other command could use
+  // the background during package loading, including through another macro.
+  let end = 0;
+  for (const match of text.matchAll(declarations)) {
+    const [declaration, hook, slot, path, hookEnd] = match;
+    if (text.slice(end, match.index).trim() !== "" || Boolean(hook) !== Boolean(hookEnd)) return [];
+    end = match.index + declaration.length;
+    const target = slot === "background" && !hook ? decoration : opaque;
+    target.add((path ?? "").trim());
+  }
+  if (text.slice(end).trim() !== "") return [];
+  return [...decoration].filter((path) => !opaque.has(path));
 }

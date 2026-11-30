@@ -6,7 +6,7 @@
 
 改訂履歴: v1.1 で自由配置(キャンバス)語彙を将来候補から本文(§2.8)へ昇格し、リント規則 L011〜L019 を追加した([beamer-editor-additional-requirements.md](beamer-editor-additional-requirements.md) と [issues-to-resolve.md](issues-to-resolve.md) の反映)。2026-07-14 に `%% style` 領域(スタイル語彙)と L020 を追加([theme-design.md](theme-design.md))。
 
-大原則: **ここに書かれていない構文を書いてもエラーにはならない。** ツールはそれを「生ブロック」として扱い、プレビューは部分コンパイル画像に劣化する。内容はソースで編集し、自由配置が必要なら PDF / PNG に事前変換して `deckimage` として扱う。最終 PDF は常に完全な Beamer としてコンパイルされる。
+大原則: **ここに書かれていない構文を書いてもエラーにはならない。** ツールはそれを「生ブロック」として扱い、プレビューは部分コンパイル画像に劣化する。内容はソースで編集し、自由配置が必要なら `deckfigure` で囲む(§2.8)。最終 PDF は常に完全な Beamer としてコンパイルされる。
 
 ## 1. ファイル構造
 
@@ -59,10 +59,10 @@
 | `%% style:begin` 〜 `%% style:end` | スタイル語彙(`\deckcolor` `\deckfont` `\decklogo` `\deckbackground` `\deckfooter`。[theme-design.md](theme-design.md) §2)。語彙外は L020 |
 | `%% preamble-extra:begin` 〜 `%% preamble-extra:end` | 生の自由領域。ツールは素通しする(生スタイルの置き場でもある)。テンプレート(`.sty` + 画像)は Beamer 標準の `\usetheme{Name}` / `\usepackage{templates/<name>/beamertheme<name>}` でここから読む。配置はデッキのディレクトリ直下または `templates/<name>/`([theme-design.md](theme-design.md) §2.1)。プレビューは色・フォント・ロゴ・背景だけを標準記法から近似する |
 
-テーマ選択とパッケージはツール管理領域に入る。v1 のテーマは `default` の 1 種類から開始する(2 テーマ目は HTML/PDF の座標差を fixture で評価してから追加。`metropolis` は将来候補)。共通パッケージ(`graphicx`, `amsmath`, `amssymb`, `booktabs`, `hyperref` 等)と、キャンバス用の `deckcanvas` / `decktext` / `deckimage`(§2.8)の定義はツールが自動注入する。
+テーマ選択とパッケージはツール管理領域に入る。v1 のテーマは `default` の 1 種類から開始する(2 テーマ目は HTML/PDF の座標差を fixture で評価してから追加。`metropolis` は将来候補)。共通パッケージ(`graphicx`, `amsmath`, `amssymb`, `booktabs`, `hyperref` 等)と、キャンバス用の `deckcanvas` / `decktext` / `deckimage` / `deckfigure`(§2.8)の定義はツールが自動注入する。
 
 - ツール管理領域は `%% deck-source-version: 1` でソース形式の版を記録する。構文の版が上がるときは、フォーマッタが黙って破壊的変換せず、明示的な migration コマンドを通す(欠落・不一致は L017)。
-- 構文を変えずにツール管理プリアンブルへマクロを足したとき(`\deckbackground` など)は版を上げない。古いデッキでそのマクロを使うと L025 になり、`deck init <file> --update-preamble` が `% ---- ツール管理プリアンブル` 〜 `% ---- ツール管理ここまで ----` の間だけを `deck init` が書く現行の内容に差し替える(版の行・ユーザー領域・本文は変えない。範囲を特定できない(印が無い・終了印が最初のユーザー領域か `\begin{document}` より後ろにある・終了印が開始印より前にある・開始印が複数ある)デッキは書き換えずに失敗し、L025 にも fix を付けない)。
+- 構文を変えずにツール管理プリアンブルへマクロを足したとき(`\deckbackground` など)は版を上げない。古いデッキでそのマクロを使うと L025(error)、使わなくても管理プリアンブルの中身が現行と違えば L025(warning)になり、`deck init <file> --update-preamble` が `% ---- ツール管理プリアンブル` 〜 `% ---- ツール管理ここまで ----` の間だけを `deck init` が書く現行の内容に差し替える(版の行・ユーザー領域・本文は変えない。範囲を特定できない(印が無い・終了印が最初のユーザー領域か `\begin{document}` より後ろにある・終了印が開始印より前にある・開始印が複数ある)デッキは書き換えずに失敗し、L025 にも fix を付けない)。
 - スタイル(色・フォント・ロゴ・背景画像・フッター)は `%% style` 領域のスタイル語彙で指定する([theme-design.md](theme-design.md))。スタイルは本文の語彙を変えない提示層であり、v1 の語彙は幾何中立(本文領域・タイトル帯の寸法を変えない)。語彙外の様式は `%% preamble-extra` に生で書け、PDF には完全に効く(プレビューは近似のまま)。
 - 背景画像は `%% style` 領域の `\deckbackground{assets/bg.png}`(全スライド)と `\deckbackground[title]{assets/title-bg.png}`(表紙 = `\titlepage` のフレームだけ。全スライド用より優先)で指定する。画像は PNG / JPEG を使う(PDF の背景は PDF にだけ出てプレビューには出ない)。`\usebackgroundtemplate` / `\setbeamertemplate{background}` などをフレームの中・フレームの間・`%% preamble-extra` の外へ書かない(PDF には効くがプレビューには出ない。L024)
 - `deck` で始まるコマンド・環境名はツールの予約名前空間であり、`%% macros` 領域での再定義は不可(L016)。
@@ -131,6 +131,8 @@ HTML 書き出し(`deck export --format html`)が複製する画像はデッキ�
 | 改行 | `\\` |
 | 特殊文字 | `\%`, `\&`, `\_`, `\#`, `\{`, `\}`, `~`, `---`, `--` |
 
+編集プレビューは基本 19 色に所定の CSS 色を当てる。`preamble-extra` やテーマで定義した色、dvipsnames などの追加色名は PDF で有効でも編集プレビューが同じ TeX 定義を解決できない場合があり、`preview-check` は P004 の情報診断を返す。基本 19 色と同じ名前を `\definecolor` などで再定義した場合は P004 の検出対象外で、編集プレビューは所定の CSS 色のまま描画する。HTML/CSS が同名を代替表示しても PDF と同じ色とは限らないため、該当箇所は PDF で組版を確認する。P004 だけで有効な TeX を削除・置換しない。
+
 ### 2.6 数式(KaTeX で描画)
 
 | 要素 | 構文 |
@@ -155,7 +157,7 @@ GUI で扱う自由配置は `deckcanvas` の層に集める。フレーム本�
 
 - 通常フレーム: 既存の `columns`、`itemize`、`block`、`\includegraphics` などで構成する
 - キャンバスフレーム: `deckcanvas` の直下に位置指定オブジェクトだけを並べる(許容外の要素は L014)。フロー要素はそのまま残せる
-- 通常フレームの段落・箸条書き・画像は、GUI の「自由配置にする」で `deckcanvas` の `decktext` / `deckimage` へ移せる(位置は移動時の表示位置から取り、残ったフロー要素は詰まる)。表示条件が変わるもの(overlay 付きの block / `\item` の中、`\pause` との前後関係が移動先と異なるもの、`\pause` を含むリスト)は対象にしない。項目の唯一の内容を移すときは空になる `\item`(項目が 1 つならリスト)も取り除く(その範囲にあったコメントは同じ位置に残す)。`center` の中の要素は箱の中で `\centering` を保つ。フレームに `label` が無ければ、文書内で未使用の `canvas-N` を自動で付ける(L011)。候補にできない要素を右クリックしたときは理由を表示する
+- 通常フレームの段落・箸条書き・画像・表・生 LaTeX の環境(TikZ など)は、GUI の「自由配置にする」で `deckcanvas` の `decktext` / `deckimage` / `deckfigure` へ移せる(位置は移動時の表示位置から取り、残ったフロー要素は詰まる)。表示条件が変わるもの(overlay 付きの block / `\item` の中、`\pause` との前後関係が移動先と異なるもの、`\pause` を含むリスト)は対象にしない。項目の唯一の内容を移すときは空になる `\item`(項目が 1 つならリスト)も取り除く(その範囲にあったコメントは同じ位置に残す)。`center` の中の要素は箱の中で `\centering` を保つ。フレームに `label` が無ければ、文書内で未使用の `canvas-N` を自動で付ける(L011)。候補にできない要素を右クリックしたときは理由を表示する
 - フレームタイトルは固定領域であり、GUI で移動しない
 - キャンバスフレームには一意な `label` を付ける(L011。AI 依頼・競合検査の永続アドレスに使う)
 
@@ -170,7 +172,7 @@ GUI で扱う自由配置は `deckcanvas` の層に集める。フレーム本�
 \end{frame}
 ```
 
-`deckcanvas` / `decktext` / `deckimage` はツール管理プリアンブルが本物の LaTeX として定義する。内部実装は textpos 等の絶対配置パッケージを利用してよいが、ソースの公開契約には含めない(実装は将来交換できる)。
+`deckcanvas` / `decktext` / `deckimage` / `deckfigure` はツール管理プリアンブルが本物の LaTeX として定義する。内部実装は textpos 等の絶対配置パッケージを利用してよいが、ソースの公開契約には含めない(実装は将来交換できる)。
 
 #### 公認オブジェクト
 
@@ -178,15 +180,24 @@ GUI で扱う自由配置は `deckcanvas` の層に集める。フレーム本�
 |---|---|---|
 | `decktext` | テキスト・インライン要素・単純な箇条書き | 移動、幅変更、文字サイズ変更、削除、コピー・貼り付け |
 | `deckimage` | PNG / JPEG / PDF 画像 | 移動、縦横比を保った拡大縮小、削除、コピー・貼り付け |
+| `deckfigure` | TikZ・表など任意の LaTeX | 移動、縦横比を保った拡大縮小、削除、コピー・貼り付け |
 
-TikZ・複雑な表・生 LaTeX ブロック・動画・SVG はキャンバス GUI の対象外。必要な場合は生ブロック、または実際に PDF / PNG へ変換した画像として扱う。SVG はキャンバスに限らずデッキのどこにも直接置けない(通常フローの `\includegraphics{fig.svg}` も BoundingBox を決められずコンパイルエラーになる)。置く前に、利用可能な変換手段で PNG または PDF へ実際に変換し、変換後のファイルを参照する。変換手段がなければ未対応として報告し、拡張子だけを変えない。
+`deckfigure` の中身はソースが正で、幅 `w` に合わせて縦横比を保ったまま拡大縮小する。プレビューは中身の部分コンパイル画像(§3)で表示し、内容の編集はソースで行う。通常フローから移した図は、外側の幅指定がなければ部分コンパイル画像の自然幅(本文幅まで)で表示し、取得できない場合は従来のプレースホルダ幅にする。明示した外側の幅は保持する。`verbatim` 系の環境や overlay を含むものは箱に入れられないため対象外。動画・SVG はキャンバス GUI の対象外。
+
+```latex
+\begin{deckfigure}[x=0.520,y=0.140,w=0.400]
+  \begin{tikzpicture}
+    \draw[->] (0,0) -- (2,1);
+  \end{tikzpicture}
+\end{deckfigure}
+```
 
 #### `decktext` 内部の許容語彙
 
 - `decktext` は現行の語彙を維持する。可: インライン要素(§2.5)、数式(§2.6)、改行 `\\`、`\centering`、`itemize` / `enumerate`(本文と同じくネスト 3 段まで)。`center` 環境は許容外で L014 の対象だが、整列コマンド `\centering` は許容する
-- block 系環境、`columns`、基本 `tabular` は通常フローで扱う。画像は通常フローでは `\includegraphics`、canvas では `deckimage` を使う
+- block 系環境、`columns`、基本 `tabular` は通常フローで扱う(表は `deckfigure` でキャンバスへ置ける)。画像は通常フローでは `\includegraphics`、canvas では `deckimage` を使う
 - ディスプレイ数式は §2.6 の語彙として受理する。#97 はその構造化と、通常フローから自由配置へ変換する実装を追跡する。キャンバスオブジェクトへのオーバーレイは #98 で扱う
-- TikZ と生 LaTeX は通常フローで扱う。生ブロックのプレビューはキャッシュ付き standalone 部分コンパイル画像を用い、まだコンパイルされていない場合はプレースホルダを表示する。キャンバスへ置く必要があれば、利用可能な手段で PDF / PNG に実際に変換してから `deckimage` を使う。表の GUI 編集は #12 で扱う
+- TikZ と生 LaTeX は `decktext` に入れない。生ブロックのプレビューはキャッシュ付き standalone 部分コンパイル画像を用い、まだコンパイルされていない場合はプレースホルダを表示する。キャンバスへ置く必要があれば `deckfigure` で囲む。表の GUI 編集は #12 で扱う
 - 上記の許容外要素、またはネスト 4 段以上のリストは L014
 
 #### 座標系と正規形
@@ -233,7 +244,7 @@ v1 ではキャンバスオブジェクトへのオーバーレイ指定(`\pause
 
 #### 画像
 
-- `deckimage` の v1 対象は PNG / JPEG / PDF。SVG は GUI へ直接入れず、利用可能な変換手段で PDF または PNG へ実際に変換する(L015)。変換手段がなければ canvas にも通常フローにも置けない
+- `deckimage` の v1 対象は PNG / JPEG / PDF。SVG は GUI へ直接入れず、利用可能な変換手段で PDF または PNG へ実際に変換する(L015)。SVG はキャンバスに限らずデッキのどこにも直接置けない(通常フローの `\includegraphics{fig.svg}` も BoundingBox を決められずコンパイルエラーになる)。変換手段がなければ未対応として報告し、拡張子だけを変えない。TikZ・複雑な表・生 LaTeX ブロックは `deckfigure` でキャンバスへ置ける。
 - 参照は相対パス。将来 GUI から追加する場合は `assets/` へコピーし、ファイル名衝突を解決する
 - **画像パスの規則**: 画像パスはデッキのディレクトリ基準で、拡張子まで書く(`\graphicspath` や拡張子の省略は TeX では通るが、プレビュー・HTML 書き出し・lint が解決しないので使わない)。本文の `\includegraphics`、キャンバスの `deckimage`、`%% style` の `\decklogo` / `\deckbackground` のすべてに適用する。この規則を破って、書いたパスのファイルが無いが TeX なら拾えるファイル(拡張子の省略・`\graphicspath` の下)がある場合、L004 は「デッキのディレクトリ基準で拡張子まで書いてください: <パス>」と正しいパスを示し、VS Code では Quick Fix で直せる(テンプレート `.sty` と `%% preamble-extra` の土台の画像だけは別機構で、拡張子の補完と `\graphicspath` を解決する。theme-design.md §2.1)
 - 高さ自動算出・縦横比保持・L015 の検査に必要な画像寸法(PNG/JPEG ヘッダ、PDF の MediaBox)は、L004 と同じ注入パターンで core へ渡す「寸法プローブ」が取得する(core 自体はファイルシステムに依存しない)
@@ -269,7 +280,7 @@ pass では推測値を出力しないため、最終 pass で有効なレコー
 
 - 書き出し時はソースのまま TeX に渡る(表現力は失われない)。
 - プレビューでは standalone 部分コンパイル画像(キャッシュ付き)、未コンパイル時はプレースホルダ。
-- GUI では部分コンパイル画像で結果を確認し、内容編集はソースで行う。生ブロック自体をキャンバスへ自由配置することはしない。自由配置が必要なら PDF / PNG に事前変換して `deckimage` として配置する。
+- GUI では部分コンパイル画像で結果を確認し、内容編集はソースで行う。自由配置が必要なら `deckfigure` で囲んで配置する(§2.8)。
 
 ## 4. マクロ
 
@@ -308,7 +319,7 @@ pass では推測値を出力しないため、最終 pass で有効なレコー
 | L022 | preamble-extra が参照するテンプレート `.sty` がデッキのディレクトリ配下に無い | `\usetheme` は info(TeX 配布のテーマなら通る)、パス指定の `\usepackage` は warning |
 | L023 | テンプレート `.sty` が参照する画像が無い(デッキのディレクトリ基準) | warning |
 | L024 | 背景の指定(`\usebackgroundtemplate` / `\setbeamertemplate{background}` / `\addtobeamertemplate{background}` ほか)が `%% preamble-extra` と `%% style` のどちらの中にもない(PDF には効くがプレビューには出ない。ツール管理プリアンブルの中も対象で、`deck*` マクロ定義の本文だけは除く) | warning |
-| L025 | `%% style` の `\deckbackground` を使っているのに、ツール管理プリアンブルがそれより古く定義が無い(この機能の追加前に `deck init` したデッキ。プレビューには出るが PDF 書き出しは Undefined control sequence で止まる)。ユーザー領域の外に定義も `\input{…deck-style-preamble}` も無いものを報告する。`deck init <file> --update-preamble` で直る | error。VS Code では管理プリアンブルを差し替える Quick Fix を提供 |
+| L025 | ツール管理プリアンブルが古い。現行の管理プリアンブルが定義する命令・環境(`\deckbackground` など)を使っているのに、使う位置より前に定義が無ければ error(その機能の追加前に `deck init` したデッキや、`deck init` を通さずに書いたデッキ。プレビューには出るが PDF 書き出しは Undefined control sequence で止まる。ユーザー領域とコメントの定義は数えず、resources を読む `\input` は現行の中身として数える。verbatim・`\verb`・`\string` の中は TeX が実行しないので使用に数えない)。使う機能は揃っていても、管理プリアンブルの中身が `deck init` の現行と違えば開始行に warning(古い版か手で編集した版。コメント・波括弧の外の空行・行末の空白の違いは比べないが、波括弧の中の実際の空行は段落になるため比べる)。resources を `\input` で読むデッキは比べない。`deck init <file> --update-preamble` で直る | error / warning。VS Code では管理プリアンブルを差し替える Quick Fix を提供 |
 
 オブジェクト同士の重なりは意図的な場合があるため lint 対象にしない(`deck check` の実測レポートで info 表示のみ。§2.8)。
 

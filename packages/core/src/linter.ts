@@ -9,17 +9,25 @@ import {
   isCanvasFrame,
   type RawFrameNode,
   type SourceSpan,
+  type StyleEntry,
 } from "./ast.js";
 import type { FileExistsProbe, ImageFormat, ImageProbe } from "./image.js";
-import { locateManagedPreamble, managedPreambleReplacement } from "./managed-preamble.js";
+import {
+  isCurrentManagedPreamble,
+  locateManagedPreamble,
+  managedPreambleBlock,
+  managedPreambleReplacement,
+  managedPreambleResource,
+} from "./managed-preamble.js";
 import { parseDeck } from "./parser.js";
 import {
   blankComments,
   graphicsPathsOf,
   joinImageSearchPath,
+  missingTemplateImageMessage,
   type TemplateStatus,
 } from "./template.js";
-import { VERBATIM_ENVS } from "./tex-scan.js";
+import { texTokens, VERBATIM_ENVS } from "./tex-scan.js";
 
 export type LintCode =
   | "L001"
@@ -52,6 +60,8 @@ export interface LintDiagnostic {
   severity: LintSeverity;
   message: string;
   span: SourceSpan;
+  /** 展開後に同一の元ソース位置へ戻る画像参照を区別するための実パス。 */
+  reference?: string;
   /**
    * 機械的に直せる診断の修正案。診断の `span`(コマンド全体など)とは別に、
    * 直す箇所だけを元ソースの UTF-16 オフセットで指す。
@@ -451,9 +461,8 @@ function visitBlocks(blocks: BlockNode[], visitor: (block: BlockNode) => void): 
         visitBlocks(block.children, visitor);
         break;
       case "canvas":
-        for (const item of block.items) {
+        for (const item of block.items)
           if (item.type === "canvasText") visitBlocks(item.children, visitor);
-        }
         break;
       default:
         break;
@@ -546,6 +555,17 @@ function lintFragileFrames(doc: DeckDocument): LintDiagnostic[] {
           ),
         );
       }
+      if (block.type === "canvas")
+        for (const item of block.items)
+          if (item.type === "canvasFigure" && containsVerbatimEnvironment(item.tex))
+            diagnostics.push(
+              diagnostic(
+                "L007",
+                "error",
+                "verbatim 系を含む frame には fragile オプションが必要です",
+                item.span,
+              ),
+            );
     });
   }
   return diagnostics;
@@ -577,80 +597,7 @@ function stripTexComments(source: string): string {
 }
 
 function containsVerbatimEnvironment(source: string): boolean {
-  let stringifyNextToken = false;
-  for (let index = 0; index < source.length; ) {
-    const char = source[index] as string;
-    if (stringifyNextToken && /\s/.test(char)) {
-      index++;
-      continue;
-    }
-    if (char !== "\\") {
-      stringifyNextToken = false;
-      index++;
-      continue;
-    }
-    const next = source[index + 1] ?? "";
-    if (!/[a-zA-Z@]/.test(next)) {
-      // `\\` は改行コマンドであり、後続の `begin` は通常文字列になる。
-      stringifyNextToken = false;
-      index += Math.min(2, source.length - index);
-      continue;
-    }
-    let end = index + 1;
-    while (end < source.length && /[a-zA-Z@]/.test(source[end] as string)) end++;
-    const command = source.slice(index + 1, end);
-    if (stringifyNextToken) {
-      stringifyNextToken = false;
-      index = end;
-      continue;
-    }
-    if (command === "detokenize") {
-      const argumentEnd = balancedArgumentEnd(source, end);
-      index = argumentEnd ?? end;
-      continue;
-    }
-    if (command === "string" || command === "meaning") {
-      stringifyNextToken = true;
-      index = end;
-      continue;
-    }
-    if (command === "begin") {
-      let cursor = end;
-      while (cursor < source.length && /\s/.test(source[cursor] as string)) cursor++;
-      const close = source.indexOf("}", cursor + 1);
-      if (source[cursor] === "{" && close !== -1) {
-        const environment = source.slice(cursor + 1, close);
-        if (VERBATIM_ENVS.has(environment)) return true;
-      }
-    }
-    index = end;
-  }
-  return false;
-}
-
-function balancedArgumentEnd(source: string, index: number): number | null {
-  let cursor = index;
-  while (cursor < source.length && /\s/.test(source[cursor] as string)) cursor++;
-  if (source[cursor] !== "{") return null;
-
-  let depth = 1;
-  cursor++;
-  while (cursor < source.length) {
-    if (source[cursor] === "\\") {
-      const next = source[cursor + 1] ?? "";
-      if (/[a-zA-Z@]/.test(next)) {
-        cursor += 2;
-        while (cursor < source.length && /[a-zA-Z@]/.test(source[cursor] as string)) cursor++;
-      } else {
-        cursor += Math.min(2, source.length - cursor);
-      }
-      continue;
-    }
-    if (source[cursor] === "{") depth++;
-    if (source[cursor] === "}" && --depth === 0) return cursor + 1;
-    cursor++;
-  }
-  return null;
+  return [...texTokens(source)].some((token) => token.kind === "verbatim");
 }
 
 function lintCanvas(canvas: CanvasNode): LintDiagnostic[] {
@@ -661,7 +608,7 @@ function lintCanvas(canvas: CanvasNode): LintDiagnostic[] {
         diagnostic(
           "L014",
           "warning",
-          "deckcanvas 直下には decktext または deckimage だけを置けます",
+          "deckcanvas 直下には decktext・deckimage・deckfigure だけを置けます",
           item.span,
         ),
       );
@@ -863,6 +810,8 @@ function lintImageReferences(
   doc: DeckDocument,
   fileExists: FileExistsProbe | undefined,
   source: string | undefined,
+  styleEntries: readonly StyleEntry[] = doc.style.entries,
+  includeReference = false,
 ): LintDiagnostic[] {
   if (fileExists === undefined) return [];
   const diagnostics: LintDiagnostic[] = [];
@@ -870,21 +819,22 @@ function lintImageReferences(
   const check = (path: string, span: SourceSpan): void => {
     if (fileExists(path)) return;
     const suggestion = suggestImagePath(path, graphicsPaths, fileExists);
-    if (suggestion === null) {
-      diagnostics.push(diagnostic("L004", "error", MISSING_IMAGE_MESSAGE, span));
-      return;
-    }
     const entry = diagnostic(
       "L004",
       "error",
-      `${MISSING_IMAGE_MESSAGE}。デッキのディレクトリ基準で拡張子まで書いてください: ${suggestion}`,
+      suggestion === null
+        ? MISSING_IMAGE_MESSAGE
+        : `${MISSING_IMAGE_MESSAGE}。デッキのディレクトリ基準で拡張子まで書いてください: ${suggestion}`,
       span,
     );
-    const pathSpan = source === undefined ? null : imagePathSpan(source, span, path);
-    if (pathSpan !== null) entry.fix = { span: pathSpan, replacement: suggestion };
+    if (includeReference) entry.reference = path;
+    if (source !== undefined && suggestion !== null) {
+      const pathSpan = imagePathSpan(source, span, path);
+      if (pathSpan !== null) entry.fix = { span: pathSpan, replacement: suggestion };
+    }
     diagnostics.push(entry);
   };
-  for (const entry of doc.style.entries) {
+  for (const entry of styleEntries) {
     if (entry.type === "styleLogo" || entry.type === "styleBackground") {
       check(entry.path, entry.span);
     }
@@ -914,7 +864,11 @@ function validDimensions(value: { width: number; height: number }): boolean {
   );
 }
 
-function lintCanvasImages(doc: DeckDocument, probeImage: ImageProbe | undefined): LintDiagnostic[] {
+function lintCanvasImages(
+  doc: DeckDocument,
+  probeImage: ImageProbe | undefined,
+  preview?: Pick<LintOptions, "fileExists">,
+): LintDiagnostic[] {
   const diagnostics: LintDiagnostic[] = [];
   for (const frame of framesOf(doc)) {
     if (frame.type !== "frame") continue;
@@ -923,34 +877,29 @@ function lintCanvasImages(doc: DeckDocument, probeImage: ImageProbe | undefined)
       for (const item of block.items) {
         if (item.type !== "canvasImage") continue;
         const extension = item.path.match(/\.([^.\\/]+)$/)?.[1]?.toLowerCase();
-        const expectedFormat = extension === undefined ? undefined : IMAGE_FORMATS[extension];
+        const expectedFormat =
+          extension && Object.hasOwn(IMAGE_FORMATS, extension)
+            ? IMAGE_FORMATS[extension]
+            : undefined;
+        let message: string | undefined;
         if (expectedFormat === undefined) {
-          diagnostics.push(
-            diagnostic(
-              "L015",
-              "error",
-              "deckimage は PNG / JPEG / PDF のみ対応しています",
-              item.span,
-            ),
-          );
-          continue;
+          message = "deckimage は PNG / JPEG / PDF のみ対応しています";
+        } else if (preview?.fileExists && !preview.fileExists(item.path)) {
+          message = `deckimage の画像 ${item.path} が見つかりません`;
+        } else if (probeImage) {
+          const result = probeImage(item.path);
+          if (
+            !result.ok ||
+            result.metadata.format !== expectedFormat ||
+            !validDimensions(result.metadata.dimensions)
+          ) {
+            message = "deckimage の画像形式または寸法を確認できません";
+          }
         }
-        if (probeImage === undefined) continue;
-        const result = probeImage(item.path);
-        if (
-          !result.ok ||
-          result.metadata.format !== expectedFormat ||
-          !validDimensions(result.metadata.dimensions)
-        ) {
-          diagnostics.push(
-            diagnostic(
-              "L015",
-              "error",
-              "deckimage の画像形式または寸法を確認できません",
-              item.span,
-            ),
-          );
-        }
+        if (!message) continue;
+        const entry = diagnostic("L015", "error", message, item.span);
+        if (preview) entry.reference = item.path;
+        diagnostics.push(entry);
       }
     });
   }
@@ -995,13 +944,30 @@ function lintTemplates(statuses: readonly TemplateStatus[] | undefined): LintDia
         diagnostic(
           "L023",
           "warning",
-          `テンプレート ${resolvedPath} が参照する画像 ${image} が見つかりません(デッキのディレクトリ基準)`,
+          missingTemplateImageMessage(resolvedPath, image),
           reference.span,
         ),
       );
     }
   }
   return diagnostics;
+}
+
+/** Check image references used by the preview without validating image bytes or running other lint rules. */
+export function previewImageDiagnostics(
+  doc: DeckDocument,
+  options: Pick<LintOptions, "fileExists">,
+  selectedStyleEntries: readonly StyleEntry[] = [],
+) {
+  return [
+    // Decorations are checked by the renderer after its per-frame precedence has
+    // selected the asset. A blanket style/template walk reports inactive slots.
+    ...lintImageReferences(doc, options.fileExists, undefined, selectedStyleEntries, true),
+    ...lintCanvasImages(doc, undefined, options),
+  ].filter(
+    (entry): entry is LintDiagnostic & { code: "L004" | "L015" } =>
+      entry.code === "L004" || entry.code === "L015",
+  );
 }
 
 /** POSIX shell で1語として渡せる形にする(案内コマンドをそのまま実行できるように)。 */
@@ -1196,68 +1162,154 @@ function lintHiddenBackgrounds(source: string, doc: DeckDocument): LintDiagnosti
 }
 
 /**
- * deck-source-version を上げずにツール管理プリアンブルへ後から足したマクロと、それを定義する
- * リソース(`deck init` が展開する。fixture のように `\input` で読むデッキは常に最新)。
- * 足す前に `deck init` したデッキには定義が無く、lint もプレビューも通るのに PDF だけが
- * Undefined control sequence で止まる。
+ * `deck*` の命令・環境の定義と使用。TeX が実行しない verbatim・`\verb`・`\string` の中とコメントは
+ * 数えない(texTokens と同じ規則)。定義は `\newcommand` 系・`\DeclareRobustCommand`・`\def` 系・`\let`・
+ * 環境の定義・`\@namedef{deckX}`。マクロ本文の中の使用は、その位置の使用として数える。
  */
-const LATER_MANAGED_MACROS: ReadonlyArray<{
-  name: string;
-  resource: string;
-  uses: (doc: DeckDocument) => SourceSpan[];
-}> = [
-  {
-    name: "deckbackground",
-    resource: "deck-style-preamble",
-    uses: (doc) =>
-      doc.style.entries
-        .filter((entry) => entry.type === "styleBackground")
-        .map((entry) => entry.span),
-  },
-];
+interface DeckNames {
+  definitions: { name: string; index: number }[];
+  uses: { name: string; environment: boolean; start: number; end: number }[];
+}
+
+const NAMEDEF_TARGET = /^\s*\{\s*(deck[A-Za-z@]*)\s*\}/;
+
+function scanDeckNames(
+  src: string,
+  from = 0,
+  to = src.length,
+  out: DeckNames = { definitions: [], uses: [] },
+): DeckNames {
+  for (const token of texTokens(src, from, to)) {
+    if (token.kind === "definition") {
+      if (token.name.startsWith("deck"))
+        out.definitions.push({ name: token.name, index: token.start });
+      for (const body of token.bodies) scanDeckNames(src, body.start, body.end, out);
+    } else if (token.kind === "begin" && token.name.startsWith("deck")) {
+      out.uses.push({ name: token.name, environment: true, start: token.start, end: token.end });
+    } else if (token.kind === "command" && token.name === "@namedef") {
+      const target = NAMEDEF_TARGET.exec(src.slice(token.end, to))?.[1];
+      if (target !== undefined) out.definitions.push({ name: target, index: token.start });
+    } else if (token.kind === "command" && token.name.startsWith("deck")) {
+      out.uses.push({ name: token.name, environment: false, start: token.start, end: token.end });
+    }
+  }
+  return out;
+}
 
 /**
- * L025: ツール管理プリアンブルが、使っているマクロより古い。ユーザー領域(macros / style /
- * preamble-extra)の外に定義も該当リソースの `\input` も無いものを報告し、管理プリアンブルを
- * 現行へ差し替える修正(`deck init --update-preamble` と同じ)を付ける。
+ * 現行のツール管理プリアンブルが定義する、利用者が使う命令と環境の名前(`deckbackground`・
+ * `deckcanvas` など。`@` を含む内部名は除く)。管理プリアンブルへ後から足したものも自動で入る。
+ */
+let managedPublicNames: Set<string> | undefined;
+function currentManagedPublicNames(): Set<string> {
+  managedPublicNames ??= new Set(
+    scanDeckNames(managedPreambleBlock())
+      .definitions.map((definition) => definition.name)
+      .filter((name) => !name.includes("@")),
+  );
+  return managedPublicNames;
+}
+
+/** `\input` で読むツール管理リソースが定義する名前(リソースは固定なので一度だけ数える)。 */
+const resourceDefinitionNames = new Map<string, string[]>();
+function definedInResource(resource: string): string[] {
+  let names = resourceDefinitionNames.get(resource);
+  if (names === undefined) {
+    names = scanDeckNames(resource).definitions.map((definition) => definition.name);
+    resourceDefinitionNames.set(resource, names);
+  }
+  return names;
+}
+
+/**
+ * L025: ツール管理プリアンブルが古い。
+ * - error: 現行の管理プリアンブルが定義する命令・環境を使っているのに、使う位置より前に定義が無い
+ *   (その機能の追加前に `deck init` したデッキや、`deck init` を通さずに書いたデッキ。lint も
+ *   プレビューも通るのに PDF だけが Undefined control sequence で止まる)。ユーザー領域の定義は数えず、
+ *   `\input` で読むリソースは現行の中身として数える
+ * - warning: 使う機能は揃っているが、管理プリアンブルの中身が `deck init` の現行と違う
+ *   (古い版か手で編集した版。既存のマクロの中身が変わった場合もここで分かる)。コメントと空行の
+ *   違いは比べない。fixture のようにリソースを `\input` で読むデッキは常に現行なので比べない
+ * 管理プリアンブルの範囲を特定できれば、現行へ差し替える修正(`deck init --update-preamble` と同じ)を付ける。
  */
 function lintOutdatedManagedPreamble(source: string, doc: DeckDocument): LintDiagnostic[] {
-  const pending = LATER_MANAGED_MACROS.map((macro) => ({ macro, uses: macro.uses(doc) })).filter(
-    (entry) => entry.uses.length > 0,
-  );
-  if (pending.length === 0) return [];
-  // プリアンブル(\begin{document} が無ければ全体)から、コメントとユーザー領域を空白にする。
+  const blanked = blankComments(source);
+  // プリアンブル(\begin{document} が無ければ全体)から、ユーザー領域を空白にする。
   const preambleEnd = doc.managedPreamble.span.end || source.length;
-  let text = blankComments(source).slice(0, preambleEnd);
-  for (const region of [doc.macros.span, doc.style.span, doc.preambleExtra.span]) {
-    if (region.end <= region.start || region.start >= text.length) continue;
+  const userRegions = [doc.macros.span, doc.style.span, doc.preambleExtra.span].filter(
+    (region) => region.end > region.start,
+  );
+  const inUserRegion = (index: number) =>
+    userRegions.some((region) => index >= region.start && index < region.end);
+  let text = blanked.slice(0, preambleEnd);
+  for (const region of userRegions) {
+    if (region.start >= text.length) continue;
     const end = Math.min(region.end, text.length);
     text = text.slice(0, region.start) + " ".repeat(end - region.start) + text.slice(end);
   }
-  const defined = new Set(
-    [...text.matchAll(DECK_MACRO_DEFINITION)].map((match) => /deck[A-Za-z@]*/.exec(match[0])?.[0]),
-  );
-  const inputs = [...text.matchAll(/\\input\s*\{([^{}]*)\}/g)].map((match) =>
-    (match[1] ?? "").trim().replace(/\.tex$/, ""),
-  );
+  const inputs = [...text.matchAll(/\\input\s*\{([^{}]*)\}/g)].flatMap((match) => {
+    const resource = managedPreambleResource(match[1] ?? "");
+    return resource === undefined ? [] : [{ resource, index: match.index ?? 0 }];
+  });
+  const scanned = scanDeckNames(source);
+  // `\input` で読むリソースの定義は、`\input` の位置にあるものとして数える。
+  const definitions = [
+    ...scanned.definitions.filter(
+      (definition) => definition.index < preambleEnd && !inUserRegion(definition.index),
+    ),
+    ...inputs.flatMap(({ resource, index }) =>
+      definedInResource(resource).map((name) => ({ name, index })),
+    ),
+  ];
   const located = locateManagedPreamble(source, preambleEnd);
-  const fix = "span" in located ? managedPreambleReplacement(source, located.span) : null;
+  const managed = "span" in located ? located.span : null;
+  // 修正は診断を出すときだけ組み立てる(lint はキー入力のたびに走る)。
+  let fix: LintFix | undefined;
+  const withFix = (entry: LintDiagnostic): LintDiagnostic => {
+    if (!managed) return entry;
+    fix ??= managedPreambleReplacement(source, managed);
+    return { ...entry, fix };
+  };
+
+  const names = currentManagedPublicNames();
   const diagnostics: LintDiagnostic[] = [];
-  for (const { macro, uses } of pending) {
-    if (defined.has(macro.name)) continue;
-    if (inputs.some((path) => path === macro.resource || path.endsWith(`/${macro.resource}`)))
+  for (const use of scanned.uses) {
+    const { name, start } = use;
+    if (!names.has(name)) continue;
+    if (managed && start >= managed.start && start < managed.end) continue;
+    if (definitions.some((definition) => definition.name === name && definition.index < start))
       continue;
-    const message = `ツール管理プリアンブルが \\${macro.name} より古く、定義がありません。プレビューには出ますが PDF 書き出しは Undefined control sequence で止まります。${
+    const label = use.environment ? `${name} 環境` : `\\${name}`;
+    const message = `ツール管理プリアンブルが ${label} より古く、定義がありません。プレビューには出ますが PDF 書き出しは Undefined control sequence で止まります。${
       "problem" in located
         ? `ツール管理プリアンブルの範囲を特定できないため自動では直せません(${located.problem})。印を直すか、deck init で作ったデッキの管理プリアンブルを写してください`
         : "deck init <file> --update-preamble で管理プリアンブルを最新に差し替えてください"
     }`;
-    for (const span of uses)
-      diagnostics.push({
-        ...diagnostic("L025", "error", message, span),
-        ...(fix === null ? {} : { fix }),
-      });
+    // `%% style` のエントリ(`\deckbackground{…}`)の中ならエントリ全体を指す。
+    const span = doc.style.entries.find(
+      (entry) => entry.span.start <= start && start < entry.span.end,
+    )?.span ?? { start, end: use.end };
+    diagnostics.push(withFix(diagnostic("L025", "error", message, span)));
   }
+  if (diagnostics.length > 0 || !managed) return diagnostics;
+
+  const readsResources = inputs.some(({ index }) => index >= managed.start && index < managed.end);
+  if (readsResources || isCurrentManagedPreamble(source, managed)) return diagnostics;
+  // 開始行だけを指す。CRLF の `\r` は含めない(VS Code は改行の間の位置を行末へ寄せるので、
+  // 含めると Quick Fix の範囲が診断と一致しない)。
+  const firstLineEnd = source.indexOf("\n", managed.start);
+  let beginLineEnd = firstLineEnd === -1 || firstLineEnd > managed.end ? managed.end : firstLineEnd;
+  if (source[beginLineEnd - 1] === "\r") beginLineEnd--;
+  diagnostics.push(
+    withFix(
+      diagnostic(
+        "L025",
+        "warning",
+        "ツール管理プリアンブルが今の deck init の内容と違います(古い deck init で作ったか、手で編集されています)。古いままだと PDF 書き出しで新しい機能が効かないことがあります。deck init <file> --update-preamble で現行に差し替えてください(管理プリアンブルの中の手編集は消えます)",
+        { start: managed.start, end: beginLineEnd },
+      ),
+    ),
+  );
   return diagnostics;
 }
 

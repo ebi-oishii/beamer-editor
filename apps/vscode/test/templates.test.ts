@@ -1,4 +1,5 @@
 import { parseDeck } from "@beamer-editor/core";
+import { editingPreviewOptions } from "@beamer-editor/html-export";
 import { describe, expect, it } from "vitest";
 import { renderDocument } from "../src/document-controller";
 import {
@@ -181,9 +182,7 @@ describe("baseStyleOf", () => {
         "\\begin{frame}{T}x",
         "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}",
       );
-      const { deck } = renderDocument(text, 1, {
-        baseStyle: (doc) => baseStyleOf(doc, fs),
-      });
+      const { deck } = renderDocument(text, 1, (doc) => editingPreviewOptions(doc, fs));
       expect(deck.css.match(/--deck-block-title-fg: ([^;]+);/)?.[1]).toBe(fg);
       expect(deck.css.match(/--deck-block-title-bg: ([^;]+);/)?.[1]).toBe(bg);
       expect(deck.frames[0]?.html).toContain(

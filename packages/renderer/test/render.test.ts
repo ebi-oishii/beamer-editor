@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { extractPreviewStyle, framesOf, mergePreviewStyles, parseDeck } from "@beamer-editor/core";
 import { describe, expect, it } from "vitest";
 import { MONO_FONT_FALLBACK } from "../src/font-stack.js";
-import { frameTitleText, renderDeck } from "../src/render.js";
+import { frameTitleText, renderDeck, renderEditingPreview } from "../src/render.js";
 import { DEFAULT_THEME } from "../src/theme.js";
 
 const fixture = (name: string) => readFileSync(join(__dirname, "../../../fixtures", name), "utf8");
@@ -45,6 +45,191 @@ describe("renderDeck: basic.slide.tex", () => {
     expect(source.slice(first.sourceSpan.start, first.sourceSpan.end)).toBe(
       "\\begin{frame}\n  \\titlepage\n\\end{frame}",
     );
+  });
+});
+
+describe("renderDeck preview diagnostics", () => {
+  it("reports TeX color names outside the supported preview map without changing the CSS fallback", () => {
+    const source = String.raw`\begin{document}
+\begin{frame}[label=colors]{Colors}\textcolor{red}{supported} \textcolor{ProjectInk}{custom}\end{frame}
+\end{document}`;
+    const customColor = String.raw`\textcolor{ProjectInk}{custom}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: "P004",
+        severity: "info",
+        frame: { number: 1, label: "colors" },
+        span: {
+          start: source.indexOf(customColor),
+          end: source.indexOf(customColor) + customColor.length,
+        },
+      }),
+    ]);
+    expect(deck.frames[0]?.html).toContain("color:#e74c3c");
+    expect(deck.frames[0]?.html).toContain("color:ProjectInk");
+  });
+
+  it("keeps the standard preview palette when TeX redefines a basic color name", () => {
+    const source = String.raw`\documentclass{beamer}
+%% preamble-extra:begin
+\definecolor{red}{HTML}{123456}
+%% preamble-extra:end
+\begin{document}\begin{frame}\textcolor{red}{redefined}\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([]);
+    expect(deck.frames[0]?.html).toContain("color:#e74c3c");
+  });
+
+  it("does not treat Object prototype names as supported colors", () => {
+    const source = String.raw`\begin{document}\begin{frame}\textcolor{constructor}{x}\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([expect.objectContaining({ code: "P004" })]);
+    expect(deck.frames[0]?.html).toContain("color:constructor");
+  });
+
+  it("only diagnoses the final deckfooter declaration", () => {
+    const activeColor = String.raw`\textcolor{ProjectInk}{active}`;
+    const activeFooter = String.raw`\deckfooter{${activeColor}}`;
+    const source = String.raw`\documentclass{beamer}
+%% style:begin
+\deckfooter{\textcolor{ProjectInk}{overridden}}
+${activeFooter}
+%% style:end
+\begin{document}\begin{frame}[label=clean]{Clean}body\end{frame}\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: "P004",
+        frame: null,
+        span: {
+          start: source.indexOf(activeColor),
+          end: source.indexOf(activeColor) + activeColor.length,
+        },
+      }),
+    ]);
+    expect(deck.frames[0]?.html).toContain("active");
+    expect(deck.frames[0]?.html).not.toContain("overridden");
+  });
+
+  it("reports KaTeX red error output as an informational diagnostic with the math span", () => {
+    const source = String.raw`\begin{document}\begin{frame}{Math}$\TeXOnlyCommand{x}$\end{frame}\end{document}`;
+    const rendered = renderDeck(parseDeck(source));
+    const diagnostic = rendered.diagnostics?.find((entry) => entry.code === "P001");
+
+    expect(diagnostic).toMatchObject({ severity: "info", frame: { number: 1, label: null } });
+    expect(source.slice(diagnostic?.span.start, diagnostic?.span.end)).toContain("TeXOnlyCommand");
+  });
+
+  it("reports math blocked by KaTeX trust without changing the HTML or treating authored red as an error", () => {
+    const link = String.raw`$\href{https://example.com}{x}$`;
+    const source = String.raw`\begin{document}
+\begin{frame}[label=link]{Link}${link}\end{frame}
+\begin{frame}[label=color]{Color}$\textcolor{#cc0000}{x}$ and $\texttt{color:var(--beamer-editor-katex-error);}$\end{frame}
+\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: "P001",
+        severity: "info",
+        frame: { number: 1, label: "link" },
+        span: { start: source.indexOf(link), end: source.indexOf(link) + link.length },
+      }),
+    ]);
+    expect(deck.frames[0]?.html).toContain("color:#cc0000;");
+    expect(deck.frames[0]?.html).not.toMatch(/href=|beamer-editor-katex-error/);
+    expect(deck.frames[1]?.html).toContain("color:#cc0000;");
+    expect(deck.frames[1]?.html).toContain("color:var(--beamer-editor-katex-error);");
+  });
+
+  it("reports wrapped and canvas raw LaTeX exactly once per placeholder", () => {
+    const tikz = String.raw`\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}`;
+    const wrapped = String.raw`\resizebox{0.5\textwidth}{!}{${tikz}}`;
+    const figure = String.raw`\begin{deckfigure}[x=0.1,y=0.2,w=0.3]${tikz}\end{deckfigure}`;
+    const source = String.raw`\begin{document}
+\begin{frame}[label=wrapped]{Wrapped}${wrapped}\end{frame}
+\begin{frame}[label=canvas]{Canvas}\begin{deckcanvas}${tikz}${figure}\end{deckcanvas}\end{frame}
+\end{document}`;
+    const { deck, diagnostics } = renderEditingPreview(source);
+
+    expect(
+      diagnostics.map(({ code, severity, frame, span }) => [
+        code,
+        severity,
+        frame?.label,
+        source.slice(span.start, span.end),
+      ]),
+    ).toEqual([
+      ["P003", "info", "wrapped", wrapped],
+      ["P003", "info", "canvas", tikz],
+      ["P003", "info", "canvas", figure],
+    ]);
+    expect(deck.frames[0]?.html).toContain('class="raw-block placeholder"');
+    expect(deck.frames[1]?.html).toContain('class="canvas-item raw-block placeholder"');
+    expect(deck.frames[1]?.html).toContain('class="canvas-item canvas-figure placeholder"');
+  });
+
+  it("does not require document context for commands that occur only in TeX comments", () => {
+    const source = String.raw`\begin{document}\begin{frame}
+\begin{tikzpicture}% \label{fig:sample}
+\draw (0,0) -- (1,1);\end{tikzpicture}
+\end{frame}\end{document}`;
+    const { deck } = renderEditingPreview(source);
+    expect(deck.frames[0]?.html).toContain("data-raw-key");
+    expect(deck.frames[0]?.html).not.toContain("data-raw-context");
+    const escaped = source.replace(
+      String.raw`% \label{fig:sample}`,
+      String.raw`\node {100\%}; \label{fig:sample}`,
+    );
+    expect(renderEditingPreview(escaped).deck.frames[0]?.html).toContain("data-raw-context");
+  });
+
+  it("records a failed frame and keeps rendering later frames", () => {
+    const source = String.raw`\begin{document}\begin{frame}{One}A\end{frame}\begin{frame}{Two}B\end{frame}\end{document}`;
+    const doc = parseDeck(source);
+    const first = framesOf(doc)[0];
+    if (first?.type !== "frame") throw new Error("expected frame");
+    Object.defineProperty(first, "body", {
+      get: () => {
+        throw new Error("forced renderer failure");
+      },
+    });
+    const rendered = renderDeck(doc, undefined, { recoverFrameErrors: true });
+
+    expect(rendered.frames).toHaveLength(2);
+    expect(rendered.frames[1]?.html).toContain("B");
+    expect(rendered.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "P002",
+          severity: "error",
+          frame: { number: 1, label: null },
+        }),
+      ]),
+    );
+  });
+
+  it("maps diagnostics from an expanded macro and reuses image validation", () => {
+    const source = String.raw`%% macros:begin
+\newcommand{\mathmacro}{\TeXOnlyCommand{x}}
+\newcommand{\imagemacro}{\includegraphics{missing.png}}
+%% macros:end
+\begin{document}\begin{frame}[label=one]{$\mathmacro$}\imagemacro\end{frame}\end{document}`;
+    const result = renderEditingPreview(source, () => ({ fileExists: () => false }));
+
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "P001", frame: { number: 1, label: "one" } }),
+        expect.objectContaining({ code: "L004", frame: { number: 1, label: "one" } }),
+      ]),
+    );
+    const math = result.diagnostics.find((diagnostic) => diagnostic.code === "P001");
+    expect(source.slice(math?.span.start, math?.span.end)).toContain("mathmacro");
   });
 });
 
@@ -321,10 +506,21 @@ ${tikz}
     // key は包む命令まで含めた原文から作る(\\resizebox の有無で出力が違う)ので、2 つは別。
     expect(keys[0]).not.toBe(keys[1]);
     expect(deck.rawBlocks?.map((block) => block.key)).toEqual(keys);
-    expect(deck.rawBlocks?.[0]).toEqual({ key: keys[0], tex: tikz, environment: "tikzpicture" });
+    expect(deck.rawBlocks?.[0]).toEqual({
+      key: keys[0],
+      tex: tikz,
+      environment: "tikzpicture",
+      mode: "figure",
+    });
     expect(deck.rawBlocks?.[1]?.tex).toBe(`\\resizebox{0.5\\textwidth}{!}{${tikz}}`);
     expect(deck.rawBlocks?.[1]?.environment).toBe("tikzpicture");
     expect(deck.fragmentPreamble).toBe("\\usepackage{tikz}");
+    // 幅を明示した wrapper は PDF の自然幅で置き換えない。一方、幅なしの図だけが自然幅対象。
+    const boxes = [...out.matchAll(/<div class="raw-block placeholder"[^>]*>/g)].map((m) => m[0]);
+    expect(boxes[0]).toContain('data-raw-natural-width="true"');
+    expect(boxes[0]).toContain('data-raw-body-width-pt="398.340"');
+    expect(boxes[1]).toContain("width:50.0%");
+    expect(boxes[1]).not.toContain("data-raw-natural-width");
     // 同じ生ブロックが 2 回出ても一覧は 1 つ(キャッシュを共有する)。
     const twice = renderDeck(
       parseDeck(source.replace(`\\resizebox{0.5\\textwidth}{!}{${tikz}}`, tikz)),
@@ -350,6 +546,43 @@ ${tikz}
     expect(pdf.frames[0]?.html).toContain("image-placeholder");
     expect(pdf.frames[0]?.html).not.toContain("data-raw-key");
     expect(pdf.rawBlocks).toEqual([]);
+  });
+
+  it("deckfigure は位置付きの箱にし、中身を部分コンパイルの一覧に載せ、figure の drag descriptor を持つ(#191)", () => {
+    const tikz = "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}";
+    const source = `\\documentclass[aspectratio=169]{beamer}
+\\begin{document}
+\\begin{frame}[label=fig]{T}
+\\begin{deckcanvas}
+\\begin{deckfigure}[x=0.100,y=0.200,w=0.300]
+${tikz}
+\\end{deckfigure}
+\\end{deckcanvas}
+\\end{frame}
+\\end{document}
+`;
+    const deck = renderDeck(parseDeck(source));
+    const frame = deck.frames[0];
+    const html = frame?.html ?? "";
+    const key = /data-raw-key="([0-9a-f]{16})"/.exec(html)?.[1];
+    expect(deck.rawBlocks).toEqual([
+      { key, tex: tikz, environment: "tikzpicture", mode: "figure" },
+    ]);
+    expect(html).toContain(
+      'class="canvas-item canvas-figure placeholder" data-canvas-element-id="canvas-figure-0" data-canvas-element-kind="figure"',
+    );
+    expect(html).toContain("left:10.00%;top:20.00%;width:30.00%");
+    expect(frame?.canvasElements).toEqual([
+      {
+        id: "canvas-figure-0",
+        kind: "figure",
+        position: { x: 0.1, y: 0.2, width: 0.3 },
+        sourceSpan: {
+          start: source.indexOf("[x=0.100"),
+          end: source.indexOf("\n", source.indexOf("[x=0.100")),
+        },
+      },
+    ]);
   });
 
   it("\\item の中の図(命令で包んだ環境だけの段落)も、ブロックの段落と同じ判定で箱にする", () => {
