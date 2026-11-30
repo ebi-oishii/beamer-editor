@@ -95,6 +95,23 @@ pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro
 
 `--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や、画像の読み込みが 30 秒の制限内に確定しないなど、検査を完了できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、理由は各 `checks[].message` として stdout に出ます。ブラウザーが確定した診断も `diagnostics` に含めて stdout に出力します。この場合はエラー診断があっても終了コード 3 を返します。入力・使用法などの操作エラーの JSON は stderr を確認します。
 
+### 検証結果の要約と編集プレビュー画像
+
+`deck verify` は、保存済みのデッキに対する lint と編集プレビュー診断を `report.json` にまとめます。`--compile` は同じ入力へ `deck check` 相当の実コンパイルを一度だけ加え、`--layout` は全フレームをブラウザーで検査します。`--visual` は `--layout` を含み、同じブラウザー処理からフレームごとの PNG を保存します。出力先には親が存在する新規ディレクトリを指定します。
+
+レポート、取得済みの画像、`.deck-verify-complete` を出力先と同じ親の一時ディレクトリに保存し、既存の出力先を上書きしない原子的なリネームで一式を公開します。検査の成否は要約で確認します。ブラウザーでの撮影に失敗した場合も、確定済みの診断と取得できた画像を保存します。ファイルの保存に失敗した場合は終了コード 3 を返し、原因を解消した後に同じ出力先で再試行できます。macOS、Linux、Windows の実行環境やファイルシステムに上書き禁止リネームのサポートが必要です。利用できない場合は `E_IO` を返します。
+
+```bash
+pnpm --silent --dir packages/cli deck verify talk.slide.tex -o /tmp/talk-verify --compile --visual --json
+pnpm --silent --dir packages/cli deck verify talk.slide.tex -o /tmp/talk-followup --compile --visual --visual-frame intro --json
+```
+
+`--visual-frame` は保存する画像だけを絞ります。lint、レンダラー、実コンパイル、ブラウザー検査の対象範囲は変わりません。初回、背景・フォント・プリアンブル・`.sty`・共通素材の変更、影響範囲が不明な変更では全フレームの画像を確認します。影響がフレーム内に限られると確認できる再検証では、`--visual-frame` の個別 PNG を開きます。機械検査が通った場合も、折り返しや文字欠けなどを必要な PNG で確認します。PDF 組版の見た目には従来どおり `deck snapshot` を使います。
+
+`verify` は開始時に読んだトップレベルの TeX 本文を lint、プレビュー、実コンパイルへ共通に渡します。画像、`.sty`、その他の相対参照は実行時のデッキディレクトリから読みます。
+
+stdout の要約には各検査の状態、重大度別件数、診断コード、フレーム、成果物のパスが入ります。`completed` は個別の検査が完了した状態です。検査で見つかった問題は `diagnostics` で確認します。`failed` は組版や画像取得の失敗、`unavailable` はツールを利用できない状態、`not-run` は前提の検査が終わらず未実施、`not-applicable` は今回の実行で対象外を示します。失敗理由と位置などの詳細は `report.json` に保存します。
+
 ### デッキ編集スキルの生成
 
 AI による通常のスライド作成・編集は、正本の `.tex` の作成・更新と必要な検証・報告で完了します。通常フローと canvas は依頼の意図と内容に応じて選び、既存フレームを触っただけで変換せず適切な構造を保ちます。HTML・PDF は、その形式の出力を明示的に依頼した場合だけ書き出します。`deck check` による実コンパイル検証や、必要な `deck snapshot` の画像確認は書き出しとは別に行います。

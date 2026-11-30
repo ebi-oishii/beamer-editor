@@ -1,0 +1,35 @@
+\documentclass[aspectratio=169]{beamer}
+%% deck-source-version: 1
+\input{../../packages/core/resources/deck-managed-header}
+\input{../../packages/core/resources/deck-canvas-preamble}
+
+\begin{document}
+
+\begin{frame}[label=clean]{Normal layout}
+  This frame provides a reference for the editor preview.
+\end{frame}
+
+\begin{frame}[label=overlap]{Image and text overlap}
+  \begin{deckcanvas}
+    \deckimage[x=0.100,y=0.200,w=0.350]{valid.png}
+    \begin{decktext}[x=0.160,y=0.230,w=0.310,size=normal]
+      Text drawn on top of an image.
+    \end{decktext}
+  \end{deckcanvas}
+\end{frame}
+
+\begin{frame}[label=overflow]{Image extends past the right edge}
+  \begin{deckcanvas}
+    \deckimage[x=0.830,y=0.150,w=0.350]{valid.png}
+  \end{deckcanvas}
+\end{frame}
+
+\begin{frame}[label=wrap]{The caption should fit on one line}
+  \begin{deckcanvas}
+    \begin{decktext}[x=0.100,y=0.200,w=0.170,size=normal]
+      Read the full caption on one line.
+    \end{decktext}
+  \end{deckcanvas}
+\end{frame}
+
+\end{document}

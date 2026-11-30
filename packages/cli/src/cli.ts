@@ -17,7 +17,7 @@
  * | 3 | 操作失敗 (E_USAGE / E_IO / E_INTERNAL / 取得不能な font など) |
  */
 
-import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -53,6 +53,7 @@ import {
 } from "@beamer-editor/html-export";
 import {
   layoutSourceDiagnostics,
+  type PreviewSourceDiagnostic,
   previewDiagnosticMessage,
   renderEditingPreview,
   withEditableCanvasElements,
@@ -70,6 +71,7 @@ import {
 import { InitError, initDeck, updateManagedPreamble } from "./init.ts";
 import { nodePdfRasterizer } from "./pdf-rasterizer.ts";
 import type { inspectSavedPreview } from "./preview-layout.ts";
+import { RenameNoReplaceError, renameNoReplace } from "./rename-no-replace.ts";
 import { skillLintOptions } from "./skill.ts";
 
 /** 既定で取得する標準フォント(theme-design.md §4)。 */
@@ -253,6 +255,7 @@ export const USAGE = `使い方: deck <command> ...
   deck format <file> [--write] [--json]  デッキを正規化
   deck outline <file> [--json]        フレーム一覧を表示
   deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査
+  deck verify <file> -o <directory> [--compile] [--tectonic <path>] [--layout] [--visual] [--visual-frame <N|LABEL|label:LABEL>] [--json]
   deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査
   deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]
   deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]
@@ -337,14 +340,17 @@ async function lintCompiledSource(
 ): Promise<{ source: string; diagnostics: LintDiagnostic[] } | null> {
   if (source === null) return null;
   try {
-    const diagnostics = lintSource(source, {
-      ...createNodeFileProbes(dirname(resolve(input))),
-      ...(await skillLintOptions(input)),
-    });
-    return { source, diagnostics };
+    return { source, diagnostics: await lintSavedSource(input, source) };
   } catch {
     return null;
   }
+}
+
+async function lintSavedSource(input: string, source: string) {
+  return lintSource(source, {
+    ...createNodeFileProbes(dirname(resolve(input))),
+    ...(await skillLintOptions(input)),
+  });
 }
 
 function lintJson(file: string, source: string, diagnostics: readonly LintDiagnostic[]) {
@@ -380,8 +386,7 @@ async function runLint(file: string, json: boolean): Promise<number> {
     writeError("E_IO", `読み込みに失敗しました: ${file}: ${errorMessage(error)}`, json);
     return exitCodeForError("E_IO");
   }
-  const probes = createNodeFileProbes(dirname(resolve(file)));
-  const diagnostics = lintSource(source, { ...probes, ...(await skillLintOptions(file)) });
+  const diagnostics = await lintSavedSource(file, source);
   const result = lintJson(file, source, diagnostics);
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else if (diagnostics.length === 0) process.stdout.write(`${file}: OK\n`);
@@ -472,22 +477,31 @@ interface PreviewCheckDiagnostic {
   affectedFrames?: readonly number[];
 }
 
-function previewCheckSummary(diagnostics: readonly PreviewCheckDiagnostic[]) {
-  let errors = 0;
-  let infos = 0;
-  let warnings = 0;
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.severity === "error") errors++;
-    else if (diagnostic.severity === "warning") warnings++;
-    else infos++;
-  }
-  return { errors, warnings, infos };
-}
-
 function previewCheckLocation(source: string, start: number, end: number) {
   const from = sourceLocation(source, start);
   const to = sourceLocation(source, end);
   return { line: from.line, column: from.column, endLine: to.line, endColumn: to.column };
+}
+
+function previewCheckDiagnostics(
+  source: string,
+  diagnostics: readonly PreviewSourceDiagnostic[],
+): PreviewCheckDiagnostic[] {
+  return diagnostics.map((diagnostic) => ({
+    category: diagnostic.category,
+    code: diagnostic.code,
+    severity: diagnostic.severity,
+    message: diagnostic.message,
+    frame: diagnostic.frame,
+    location: previewCheckLocation(source, diagnostic.span.start, diagnostic.span.end),
+    ...(diagnostic.reference ? { reference: diagnostic.reference } : {}),
+    ...(diagnostic.affectedFrames ? { affectedFrames: diagnostic.affectedFrames } : {}),
+  }));
+}
+
+function renderSavedPreview(input: string, source: string) {
+  const files = nodeTemplateFileSystem(dirname(resolve(input)));
+  return renderEditingPreview(source, (doc) => editingPreviewOptions(doc, files));
 }
 
 type PreviewCheckStatus = {
@@ -511,8 +525,7 @@ async function runPreviewCheck(
     return exitCodeForError("E_IO");
   }
 
-  const files = nodeTemplateFileSystem(dirname(resolve(input)));
-  const preview = renderEditingPreview(source, (doc) => editingPreviewOptions(doc, files));
+  const preview = renderSavedPreview(input, source);
   const frames = preview.deck.frames.map((frame) => ({
     number: frame.index,
     label: frame.label,
@@ -568,19 +581,8 @@ async function runPreviewCheck(
     );
     if (layout.status === "unavailable") layoutUnavailable = layout.message;
   }
-  const diagnostics: PreviewCheckDiagnostic[] = sourceDiagnostics.map((diagnostic) => {
-    return {
-      category: diagnostic.category,
-      code: diagnostic.code,
-      severity: diagnostic.severity,
-      message: diagnostic.message,
-      frame: diagnostic.frame,
-      location: previewCheckLocation(source, diagnostic.span.start, diagnostic.span.end),
-      ...(diagnostic.reference ? { reference: diagnostic.reference } : {}),
-      ...(diagnostic.affectedFrames ? { affectedFrames: diagnostic.affectedFrames } : {}),
-    };
-  });
-  const summary = previewCheckSummary(diagnostics);
+  const diagnostics = previewCheckDiagnostics(source, sourceDiagnostics);
+  const summary = diagnosticCounts(diagnostics);
   const selectedFrames = frames.filter(
     (frame) => selected === undefined || selected.has(frame.number),
   );
@@ -689,9 +691,11 @@ function checkFrame(frame: CheckFrame | null): string {
     : ` [frame ${frame.number}${frame.label === null ? "" : ` (${frame.label})`}]`;
 }
 
-function frameForLint(diagnostic: LintDiagnostic, result: DeckFramesResult): CheckFrame | null {
+type LintFrame = Pick<DeckFramesResult["frames"][number], "span" | "address">;
+
+function frameForLint(diagnostic: LintDiagnostic, frames: readonly LintFrame[]): CheckFrame | null {
   return (
-    result.frames.find(
+    frames.find(
       (frame) =>
         diagnostic.span.start >= frame.span.start && diagnostic.span.start < frame.span.end,
     )?.address ?? null
@@ -701,7 +705,7 @@ function frameForLint(diagnostic: LintDiagnostic, result: DeckFramesResult): Che
 function lintCheckDiagnostics(
   source: string,
   diagnostics: readonly LintDiagnostic[],
-  result: DeckFramesResult,
+  frames: readonly LintFrame[],
 ): CheckDiagnostic[] {
   return diagnostics.map((diagnostic) => {
     const start = sourceLocation(source, diagnostic.span.start);
@@ -711,7 +715,7 @@ function lintCheckDiagnostics(
       code: diagnostic.code,
       severity: diagnostic.severity,
       message: diagnostic.message,
-      frame: frameForLint(diagnostic, result),
+      frame: frameForLint(diagnostic, frames),
       location: {
         line: start.line,
         column: start.column,
@@ -747,18 +751,6 @@ function layoutCheckDiagnostics(diagnostics: readonly CanvasLayoutDiagnostic[]):
   }));
 }
 
-function checkSummary(diagnostics: readonly CheckDiagnostic[]) {
-  let errors = 0;
-  let warnings = 0;
-  let infos = 0;
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.severity === "error") errors++;
-    else if (diagnostic.severity === "warning") warnings++;
-    else infos++;
-  }
-  return { errors, warnings, infos };
-}
-
 function writeCheckText(file: string, diagnostics: readonly CheckDiagnostic[]): void {
   if (diagnostics.length === 0) {
     process.stdout.write(`${file}: OK\n`);
@@ -791,10 +783,7 @@ async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies):
     writeError("E_IO", `読み込みに失敗しました: ${input}: ${errorMessage(error)}`, parsed.json);
     return exitCodeForError("E_IO");
   }
-  const lintDiagnostics = lintSource(source, {
-    ...createNodeFileProbes(dirname(resolve(input))),
-    ...(await skillLintOptions(input)),
-  });
+  const lintDiagnostics = await lintSavedSource(input, source);
   let compiled: DeckFramesResult;
   try {
     compiled = await (dependencies.compileDeckFrames ?? compileDeckFrames)({
@@ -820,11 +809,11 @@ async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies):
     return exitCodeForError(code);
   }
   const diagnostics = [
-    ...lintCheckDiagnostics(source, lintDiagnostics, compiled),
+    ...lintCheckDiagnostics(source, lintDiagnostics, compiled.frames),
     ...compileCheckDiagnostics(compiled.warnings),
     ...layoutCheckDiagnostics(compiled.layoutDiagnostics),
   ];
-  const summary = checkSummary(diagnostics);
+  const summary = diagnosticCounts(diagnostics);
   if (parsed.json) {
     process.stdout.write(
       `${JSON.stringify(
@@ -982,6 +971,12 @@ export interface CliDependencies {
     options: { flag: "wx" },
   ) => Promise<void>;
   cleanupSnapshotDirectory?: (path: string) => Promise<void>;
+  /** Test seam for writing verify artifacts to staging. */
+  writeVerifyFile?: (
+    path: string,
+    data: Uint8Array | string,
+    options: { flag: "wx" },
+  ) => Promise<void>;
 }
 
 export interface ParsedSnapshotArgs {
@@ -1223,6 +1218,476 @@ function defaultPdfOutputForDisplay(input: string): string {
   return `${extension.length > 0 ? input.slice(0, -extension.length) : input}.pdf`;
 }
 
+export interface ParsedVerifyArgs {
+  input: string | undefined;
+  output: string | undefined;
+  compile: boolean;
+  layout: boolean;
+  visual: boolean;
+  visualFrames: string[];
+  tectonic: string | undefined;
+  json: boolean;
+  error: string | undefined;
+}
+
+/** Verify keeps its scope explicit.  Frame selectors only choose saved images. */
+export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyArgs {
+  let input: string | undefined;
+  let output: string | undefined;
+  let tectonic: string | undefined;
+  let compile = false;
+  let layout = false;
+  let visual = false;
+  let json = false;
+  let error: string | undefined;
+  const visualFrames: string[] = [];
+  const seen = new Set<string>();
+  const take = (name: string, value: string | undefined, repeat = false) => {
+    if (!repeat && seen.has(name)) error ??= `オプションを重複して指定できません: ${name}`;
+    seen.add(name);
+    if (value === undefined || value.startsWith("-")) {
+      error ??= `オプションには値が必要です: ${name}`;
+      return undefined;
+    }
+    return value;
+  };
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === "-o" || arg === "--output" || arg === "--tectonic" || arg === "--visual-frame") {
+      const name = arg === "-o" ? "--output" : arg;
+      const value = take(name, argv[index + 1], name === "--visual-frame");
+      if (value !== undefined) {
+        if (name === "--output") output = value;
+        else if (name === "--tectonic") tectonic = value;
+        else visualFrames.push(value);
+        index++;
+      }
+    } else if (
+      arg === "--compile" ||
+      arg === "--layout" ||
+      arg === "--visual" ||
+      arg === "--json"
+    ) {
+      if (seen.has(arg)) error ??= `オプションを重複して指定できません: ${arg}`;
+      seen.add(arg);
+      if (arg === "--compile") compile = true;
+      else if (arg === "--layout") layout = true;
+      else if (arg === "--visual") visual = true;
+      else json = true;
+    } else if (arg?.startsWith("-")) error ??= `不明なオプション: ${arg}`;
+    else if (input === undefined) input = arg;
+    else error ??= "verify には入力ファイルを 1 つ指定してください";
+  }
+  if (!error && input === undefined) error = "verify には入力ファイルを指定してください";
+  if (!error && output === undefined) error = "verify には --output を指定してください";
+  if (!error && tectonic !== undefined && !compile)
+    error = "--tectonic は --compile と併用してください";
+  if (!error && visualFrames.length > 0 && !visual)
+    error = "--visual-frame は --visual と併用してください";
+  return { input, output, compile, layout, visual, visualFrames, tectonic, json, error };
+}
+
+type VerifyStatus = "completed" | "failed" | "unavailable" | "not-run" | "not-applicable";
+type VerifyCheck = {
+  name: string;
+  status: VerifyStatus;
+  errors: number;
+  warnings: number;
+  infos: number;
+  scope?: string;
+  reason?: string;
+};
+
+function diagnosticCounts(diagnostics: readonly { severity: string }[]) {
+  return diagnostics.reduce(
+    (counts, diagnostic) => {
+      if (diagnostic.severity === "error") counts.errors++;
+      else if (diagnostic.severity === "warning") counts.warnings++;
+      else counts.infos++;
+      return counts;
+    },
+    { errors: 0, warnings: 0, infos: 0 },
+  );
+}
+
+function verifyImageName(frame: number): string {
+  return `frame-${String(frame).padStart(6, "0")}.png`;
+}
+
+async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies): Promise<number> {
+  if (parsed.error) return usageError(parsed.error, parsed.json);
+  const input = parsed.input as string;
+  const displayOutput = parsed.output as string;
+  let output: string;
+  let outputParent: string;
+  try {
+    const resolvedOutput = resolve(displayOutput);
+    outputParent = await realpath(dirname(resolvedOutput));
+    if (!(await stat(outputParent)).isDirectory())
+      throw new Error("出力先の親はディレクトリである必要があります");
+    output = join(outputParent, basename(resolvedOutput));
+    if (await pathExists(output)) {
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+      return EXIT_CODE.operationalFailure;
+    }
+  } catch (error) {
+    writeError("E_IO", `出力先を作成できません: ${errorMessage(error)}`, parsed.json);
+    return EXIT_CODE.operationalFailure;
+  }
+  let source: string;
+  try {
+    source = await readFile(resolve(input), "utf8");
+  } catch (error) {
+    writeError("E_IO", `読み込みに失敗しました: ${input}: ${errorMessage(error)}`, parsed.json);
+    return EXIT_CODE.operationalFailure;
+  }
+  const checks: VerifyCheck[] = [];
+  const diagnostics: Array<CheckDiagnostic | PreviewCheckDiagnostic> = [];
+  const lintDiagnostics = await lintSavedSource(input, source);
+  const preview = renderSavedPreview(input, source);
+  const previewDiagnostics = previewCheckDiagnostics(source, preview.diagnostics);
+  const lintCounts = diagnosticCounts(lintDiagnostics);
+  checks.push({
+    name: "lint",
+    status: "completed",
+    scope: "saved-source",
+    ...lintCounts,
+  });
+  checks.push({
+    name: "renderer",
+    status: "completed",
+    ...diagnosticCounts(previewDiagnostics.filter((item) => item.category === "preview")),
+  });
+  checks.push({
+    name: "image-references",
+    status: "completed",
+    ...diagnosticCounts(previewDiagnostics.filter((item) => item.category === "image")),
+  });
+  const frameAddresses = preview.deck.frames.map((frame) => ({
+    number: frame.index,
+    label: frame.label,
+  }));
+  const selectedImages = new Set<number>();
+  if (parsed.visual) {
+    for (const selectorText of parsed.visualFrames) {
+      const selector = frameSelectorFromAddress(selectorText);
+      const matches = frameAddresses.filter((frame) =>
+        selector.kind === "number"
+          ? frame.number === selector.value
+          : frame.label === selector.value,
+      );
+      if (matches.length !== 1) {
+        writeError(
+          "E_INPUT",
+          `指定された visual-frame selector が不正です: ${selector.value}`,
+          parsed.json,
+        );
+        return EXIT_CODE.operationalFailure;
+      }
+      const match = matches[0];
+      if (match === undefined) return EXIT_CODE.operationalFailure;
+      selectedImages.add(match.number);
+    }
+  }
+  const requestedImages = parsed.visual
+    ? selectedImages.size > 0
+      ? [...selectedImages]
+      : frameAddresses.map((frame) => frame.number)
+    : [];
+  let lintFrames: readonly LintFrame[] | undefined;
+  let compileDiagnostics: CheckDiagnostic[] = [];
+  let compileTexFailure = false;
+  if (parsed.compile) {
+    try {
+      const compiled = await (dependencies.compileDeckFrames ?? compileDeckFrames)({
+        inputPath: input,
+        sourceSnapshot: source,
+        ...(parsed.tectonic === undefined ? {} : { tectonicPath: parsed.tectonic }),
+        includeImages: false,
+      });
+      lintFrames = compiled.frames;
+      const warnings = compileCheckDiagnostics(compiled.warnings);
+      const layout = layoutCheckDiagnostics(compiled.layoutDiagnostics);
+      compileDiagnostics = [...warnings, ...layout];
+      checks.push({
+        name: "compile",
+        status: "completed",
+        scope: "saved-source",
+        ...diagnosticCounts(warnings),
+      });
+      checks.push({
+        name: "tex-layout",
+        status: "completed",
+        scope: "saved-source",
+        ...diagnosticCounts(layout),
+      });
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error ? String(error.code) : "E_INTERNAL";
+      compileTexFailure = code === "E_COMPILE" && isTexFailure(error);
+      const compileStatus: VerifyStatus =
+        code === "E_TECTONIC_NOT_FOUND" || code === "E_TECTONIC_VERSION" ? "unavailable" : "failed";
+      checks.push({
+        name: "compile",
+        status: compileStatus,
+        errors: 0,
+        warnings: 0,
+        infos: 0,
+        reason: errorMessage(error),
+      });
+      checks.push({
+        name: "tex-layout",
+        status: "not-run",
+        errors: 0,
+        warnings: 0,
+        infos: 0,
+        reason: code,
+      });
+    }
+  } else {
+    checks.push({ name: "compile", status: "not-applicable", errors: 0, warnings: 0, infos: 0 });
+    checks.push({ name: "tex-layout", status: "not-applicable", errors: 0, warnings: 0, infos: 0 });
+  }
+
+  lintFrames ??= framesOf(parseDeck(source)).map((frame, index) => ({
+    span: frame.span,
+    address: { number: index + 1, label: frameLabel(frame) },
+  }));
+  diagnostics.push(
+    ...lintCheckDiagnostics(source, lintDiagnostics, lintFrames),
+    ...previewDiagnostics,
+    ...compileDiagnostics,
+  );
+
+  const wantsBrowser = parsed.layout || parsed.visual;
+  let browserUnavailable = false;
+  const imageBuffers: Array<{ file: string; png: Uint8Array }> = [];
+  const imageFiles: Array<{
+    number: number;
+    label: string | null;
+    file: string;
+    width: number;
+    height: number;
+    bytes: number;
+  }> = [];
+  if (wantsBrowser) {
+    try {
+      const { BROWSER_CHECKS, inspectSavedPreview } = await import("./preview-layout.ts");
+      const deck = withEditableCanvasElements(preview.deck, preview.expansionMap);
+      const layout = await (dependencies.inspectSavedPreview ?? inspectSavedPreview)(
+        input,
+        deck,
+        requestedImages,
+      );
+      const layoutDiagnostics = previewCheckDiagnostics(
+        source,
+        layoutSourceDiagnostics(deck, preview.expansionMap, layout.findings ?? []),
+      );
+      diagnostics.push(...layoutDiagnostics);
+      for (const name of BROWSER_CHECKS) {
+        const relevant =
+          name === "image-load"
+            ? layoutDiagnostics.filter((diagnostic) => diagnostic.code === "B001")
+            : name === "overflow"
+              ? layoutDiagnostics.filter((diagnostic) => diagnostic.code === "B002")
+              : name === "editable-elements"
+                ? layoutDiagnostics.filter((diagnostic) => diagnostic.code === "B003")
+                : layoutDiagnostics;
+        checks.push({
+          name,
+          status: layout.status,
+          scope: "html-without-fragments",
+          ...diagnosticCounts(relevant),
+          ...(layout.status === "unavailable" ? { reason: layout.message } : {}),
+        });
+      }
+      browserUnavailable = layout.status === "unavailable";
+      if (parsed.visual && requestedImages.length === 0) {
+        checks.push({
+          name: "visual",
+          status: "not-applicable",
+          errors: 0,
+          warnings: 0,
+          infos: 0,
+        });
+      } else if (parsed.visual && layout.status === "completed") {
+        for (const image of layout.images ?? []) {
+          const file = verifyImageName(image.frame);
+          imageBuffers.push({ file, png: image.png });
+          const address = frameAddresses.find((frame) => frame.number === image.frame);
+          imageFiles.push({
+            number: image.frame,
+            label: address?.label ?? null,
+            file,
+            width: image.width,
+            height: image.height,
+            bytes: image.png.byteLength,
+          });
+        }
+        if (layout.captureError !== undefined) {
+          checks.push({
+            name: "visual",
+            status: "failed",
+            errors: 0,
+            warnings: 0,
+            infos: 0,
+            reason: layout.captureError,
+          });
+        } else if (imageFiles.length !== requestedImages.length) {
+          checks.push({
+            name: "visual",
+            status: "failed",
+            errors: 0,
+            warnings: 0,
+            infos: 0,
+            reason: "画像をすべて取得できませんでした",
+          });
+        } else
+          checks.push({ name: "visual", status: "completed", errors: 0, warnings: 0, infos: 0 });
+      } else if (parsed.visual)
+        checks.push({
+          name: "visual",
+          status: "not-run",
+          errors: 0,
+          warnings: 0,
+          infos: 0,
+          reason:
+            layout.status === "unavailable" ? layout.message : "ブラウザー検査が完了しませんでした",
+        });
+      else
+        checks.push({ name: "visual", status: "not-applicable", errors: 0, warnings: 0, infos: 0 });
+    } catch (error) {
+      browserUnavailable = true;
+      for (const name of [
+        "layout",
+        "image-load",
+        "overflow",
+        "editable-elements",
+        ...(parsed.visual ? ["visual"] : []),
+      ])
+        checks.push({
+          name,
+          status: "unavailable",
+          errors: 0,
+          warnings: 0,
+          infos: 0,
+          reason: errorMessage(error),
+        });
+    }
+  } else {
+    for (const name of ["layout", "image-load", "overflow", "editable-elements", "visual"])
+      checks.push({ name, status: "not-applicable", errors: 0, warnings: 0, infos: 0 });
+  }
+  const counts = diagnosticCounts(diagnostics);
+  const incomplete =
+    browserUnavailable ||
+    checks.some((check) => check.status === "failed" || check.status === "unavailable");
+  const report = {
+    file: input,
+    output: displayOutput,
+    scope: { kind: "all", frames: frameAddresses },
+    result: incomplete
+      ? "incomplete"
+      : counts.errors
+        ? "errors"
+        : counts.warnings
+          ? "warnings"
+          : "passed",
+    checks,
+    diagnostics,
+    summary: counts,
+    artifacts: { report: "report.json", images: imageFiles },
+  };
+  const groups = new Map<
+    string,
+    {
+      severity: string;
+      code: string;
+      frame: CheckFrame | null;
+      affectedFrames?: readonly number[];
+      count: number;
+    }
+  >();
+  for (const diagnostic of diagnostics) {
+    const affectedFrames = "affectedFrames" in diagnostic ? diagnostic.affectedFrames : undefined;
+    const key = `${diagnostic.severity}\u0000${diagnostic.code}\u0000${diagnostic.frame?.number ?? ""}\u0000${affectedFrames?.join(",") ?? ""}`;
+    const group = groups.get(key);
+    if (group) group.count++;
+    else
+      groups.set(key, {
+        severity: diagnostic.severity,
+        code: diagnostic.code,
+        frame: diagnostic.frame,
+        ...(affectedFrames ? { affectedFrames } : {}),
+        count: 1,
+      });
+  }
+  const summary = {
+    file: input,
+    output: displayOutput,
+    result: report.result,
+    scope: { kind: "all", frameCount: frameAddresses.length },
+    checks: checks.map(({ reason: _reason, ...check }) => check),
+    diagnostics: [...groups.values()],
+    totals: counts,
+    artifacts: {
+      report: join(displayOutput, "report.json"),
+      images: imageFiles.map((image) => ({ ...image, file: join(displayOutput, image.file) })),
+    },
+  };
+  let staging: string | undefined;
+  const marker = ".deck-verify-complete";
+  try {
+    staging = await mkdtemp(join(outputParent, ".deck-verify-stage-"));
+    const writeVerifyFile = dependencies.writeVerifyFile ?? writeFile;
+    for (const image of imageBuffers)
+      await writeVerifyFile(join(staging, image.file), image.png, { flag: "wx" });
+    await writeVerifyFile(join(staging, "report.json"), `${JSON.stringify(report, null, 2)}\n`, {
+      flag: "wx",
+    });
+    await writeVerifyFile(join(staging, marker), "", { flag: "wx" });
+
+    await renameNoReplace(staging, output);
+    staging = undefined;
+  } catch (error) {
+    if (error instanceof RenameNoReplaceError && error.code === "EEXIST")
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${output}`, parsed.json);
+    else writeError("E_IO", `検証結果を保存できません: ${errorMessage(error)}`, parsed.json);
+    return EXIT_CODE.operationalFailure;
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+  if (parsed.json) process.stdout.write(`${JSON.stringify(summary)}\n`);
+  else {
+    process.stdout.write(`${input}: ${summary.result}\n`);
+    for (const check of summary.checks)
+      process.stdout.write(
+        `  ${check.name}: ${check.status} error=${check.errors} warning=${check.warnings} info=${check.infos}\n`,
+      );
+    for (const diagnostic of summary.diagnostics) {
+      const affected = diagnostic.affectedFrames
+        ? ` [frames ${diagnostic.affectedFrames.join(", ")}]`
+        : "";
+      const count = diagnostic.count > 1 ? ` ×${diagnostic.count}` : "";
+      process.stdout.write(
+        `  ${diagnostic.severity} ${diagnostic.code}${checkFrame(diagnostic.frame)}${affected}${count}\n`,
+      );
+    }
+    process.stdout.write(`  report: ${join(displayOutput, "report.json")}\n`);
+    for (const image of imageFiles)
+      process.stdout.write(`  image: ${join(displayOutput, image.file)}\n`);
+  }
+  if (
+    browserUnavailable ||
+    checks.some((check) => check.name === "visual" && check.status === "failed")
+  )
+    return EXIT_CODE.operationalFailure;
+  if (compileTexFailure && lintCounts.errors > 0) return EXIT_CODE.lintError;
+  if (incomplete) return EXIT_CODE.operationalFailure;
+  if (counts.errors > 0) return EXIT_CODE.lintError;
+  return counts.warnings > 0 ? EXIT_CODE.lintWarning : EXIT_CODE.success;
+}
+
 async function runExport(parsed: ParsedExportArgs, dependencies: CliDependencies): Promise<number> {
   if (parsed.error) return usageError(parsed.error, parsed.json);
   // parseExportArgs has validated these conditions above.
@@ -1340,6 +1805,7 @@ export async function run(
   if (argv[0] === "export") return runExport(parseExportArgs(argv.slice(1)), dependencies);
   if (argv[0] === "check") return runCheck(parseCheckArgs(argv.slice(1)), dependencies);
   if (argv[0] === "snapshot") return runSnapshot(parseSnapshotArgs(argv.slice(1)), dependencies);
+  if (argv[0] === "verify") return runVerify(parseVerifyArgs(argv.slice(1)), dependencies);
   if (argv[0] === "preview-check")
     return runPreviewCheck(parsePreviewCheckArgs(argv.slice(1)), dependencies);
   const { command, sub, family, json, write, updateSkill, updatePreamble, unknownOptions } =

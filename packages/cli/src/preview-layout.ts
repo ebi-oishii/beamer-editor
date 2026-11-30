@@ -59,6 +59,7 @@ async function browserExecutable(): Promise<string | undefined> {
 export async function inspectSavedPreview(
   input: string,
   deck: RenderedDeck,
+  captureFrames: readonly number[] = [],
 ): Promise<BrowserLayout> {
   const browser = await browserExecutable();
   if (!browser)
@@ -105,6 +106,8 @@ export async function inspectSavedPreview(
       cwd,
       join(directory, "profile"),
       pathToFileURL(page).href,
+      undefined,
+      captureFrames,
     );
   } catch (error) {
     return {
