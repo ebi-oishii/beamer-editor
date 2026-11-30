@@ -91,9 +91,9 @@ pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro
 
 `--json` の出力を解析する場合は `pnpm --silent` で pnpm の実行ログを抑えます。CLI の終了コードはそのまま返ります。
 
-`--frame` は `deck snapshot` と同じ `N`、label、`label:LABEL` を受け取ります。JSON は対象フレーム、診断コード、重大度、元ソースの行・列（1 始まり）、実行した検査と集計を stdout に出します。画像診断の `reference` は検査した画像パスです。文書全体に関わる診断の `frame` は `null` ですが、装飾画像には実際に選ばれたフレーム番号の `affectedFrames` を含め、`--frame` 時はそのフレームに使われるものだけを報告します。終了コードは診断なし・情報のみが 0、警告が 1、診断エラーが 2、入出力・使用法のエラーが 3 です。操作エラーの JSON は stderr に出ます。
+`--frame` は `deck snapshot` と同じ `N`、label、`label:LABEL` を受け取ります。JSON は対象フレーム、診断コード、重大度、元ソースの行・列（1 始まり）、実行した検査と集計を stdout に出します。画像診断の `reference` は検査した画像パスです。文書全体に関わる診断の `frame` は `null` ですが、装飾画像には実際に選ばれたフレーム番号の `affectedFrames` を含め、`--frame` 時はそのフレームに使われるものだけを報告します。検査を完了した場合の終了コードは診断なし・情報のみが 0、警告が 1、診断エラーが 2 です。入出力・使用法のエラーでは 3 を返します。操作エラーの JSON は stderr に出ます。
 
-`--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や、画像の読み込みが 30 秒の制限内に確定しないなど、検査を完了できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、理由は各 `checks[].message` として stdout に出ます。ブラウザーが確定した診断も `diagnostics` に含めて stdout に出力し、終了コード 3 を返します。入力・使用法などの操作エラーの JSON は stderr を確認します。全検査を完了した場合は従来と同じ終了コード 0、1、2 を使います。
+`--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や、画像の読み込みが 30 秒の制限内に確定しないなど、検査を完了できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、理由は各 `checks[].message` として stdout に出ます。ブラウザーが確定した診断も `diagnostics` に含めて stdout に出力します。この場合はエラー診断があっても終了コード 3 を返します。入力・使用法などの操作エラーの JSON は stderr を確認します。
 
 ### デッキ編集スキルの生成
 

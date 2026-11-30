@@ -37,7 +37,7 @@
 
 `preview-check` は保存済みの入力だけを対象にする。通常は変更フレームを `--frame` で絞る。プリアンブル、`%% style`、`.sty`、共通画像・素材を変更した場合は影響フレームを検査し、影響範囲を特定できなければデッキ全体を検査する。`--layout` は各対象フレームの先頭オーバーレイについて、部分組版画像を差し込む前の HTML をブラウザーで検査する。見た目を判断する場合は、同じ保存版の編集プレビューを目視し、PDF 組版画像と見比べる。目視できない場合は、その確認を未実施と報告する。GUI 操作が要件なら、診断だけで終えず対象を実際に操作して確認する。
 
-既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザーが利用できず終了コードが 3 でも、stdout の確定済み `diagnostics` と `checks[].message` の理由を報告する。入力・使用法などの操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
+既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザー検査が `unavailable` の場合、エラー診断があっても終了コードは 3 になる。stdout の確定済み `diagnostics` と `checks[].message` の理由を報告する。入力・使用法などの操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
 
 ## 3. アドレッシング(スライドの指し方)
 
@@ -209,8 +209,8 @@ description: >
    L018・L019 か check の `canvas-overflow` が残っていたら完了にしない。どれも
    warning(終了コード 1)で「エラー 0」には数えないので、残ったものを報告に書く
 5. 保存後に `deck preview-check <file> --frame <addr> --json` で変更フレームを検査
-6. 表示崩れ・GUI 操作が依頼にある場合は `--layout --json` を加え、GUI 操作も実際に確認
-7. 見た目に確信がなければ `deck snapshot <file> -o <new-directory> --frame <addr>` で PDF 組版画像を確認し、
+6. 表示崩れや GUI 操作の依頼では `--layout --json` を加える。GUI 操作を依頼された場合は対象を実際に操作して確認する
+7. 表示崩れの依頼や見た目に確信がない場合は、`deck snapshot <file> -o <new-directory> --frame <addr>` で PDF 組版画像を確認し、
    同じ保存版の編集プレビューを目視して比較する。編集プレビューを目視できない場合は、未実施と報告する
 8. 変更フレームのアドレス + 一行説明 + lint/check/preview-check 結果を報告(PDF を書き出したらそのパスも)
 
@@ -220,7 +220,7 @@ check の一時コンパイルと snapshot の画像確認は検証であり、�
 
 スタイル領域、プリアンブル、`.sty`、共通素材を変更した場合は影響フレームを検査し、範囲が分からなければデッキ全体を検査する。`--layout` は保存済み入力の先頭オーバーレイを、部分組版画像を差し込む前の HTML で検査する。`--layout --json` の `checks` と `diagnostics` を確認し、`unavailable` と診断なしを区別する。終了コード 3 でも stdout の確定済み診断と `checks[].message` の理由を報告する。入力・使用法などの操作エラーは stderr も確認する。未対応を示す情報診断だけで、PDF で有効な独自テーマや TeX 表現を失敗扱いにせず、その TeX を保持する。
 
-報告例: `frame custom-color: check は通過。preview-check は renderer と image-references を実施、P004(info、17:3) は独自色 ProjectInk のため PDF で確認。` ブラウザーを使えなかった場合は `layout/image-load/overflow/editable-elements は unavailable。stdout の P004(info、17:3) は確認済み、GUI 操作は未実施。` のように記録する。
+報告例: `frame custom-color: check は通過。preview-check は renderer と image-references を実施、P004(info、17:3) は独自色 ProjectInk のため PDF で確認。` ブラウザーを使えなかった場合は `layout/image-load/overflow/editable-elements は unavailable。stdout の P004(info、17:3) は確認済み。ブラウザー検査は未実施。` のように記録する。
 
 ## 既定の出力とレイアウト
 - 成果物は .tex。「GUI で操作」「プレビューで動かせる」は VS Code 拡張の
@@ -298,7 +298,9 @@ check の一時コンパイルと snapshot の画像確認は検証であり、�
   `deck check` / `deck snapshot` は検証であり、成果物の書き出しとは別に扱う
 - 保存後は変更フレームに `deck preview-check <file> --frame <addr> --json` を実行する。
   スタイル領域、プリアンブル、`.sty`、共通素材の変更は影響フレームを、範囲不明なら全フレームを
-  検査する。表示崩れ・GUI 操作の依頼では `--layout --json` を加え、対象を実際に操作する。
+  検査する。表示崩れや GUI 操作の依頼では `--layout --json` を加える。表示崩れの依頼では同じ保存版の
+  編集プレビューを目視し、PDF 組版画像と見比べる。GUI 操作を依頼された場合は対象を実際に操作する。
+  目視や操作を確認できなかった場合は、該当する検証を未実施と報告する。
   `checks` と `diagnostics` を読み、`unavailable` と診断なしを区別する。終了コード 3 でも stdout の
   確定済み診断を報告する。情報診断だけで PDF で有効な独自テーマ・TeX 表現を失敗扱いにしない
 - 通常の作成・編集は、依頼の意図と内容に応じて通常フローか canvas を選ぶ。新規作成や
