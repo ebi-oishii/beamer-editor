@@ -166,7 +166,37 @@ describe("baseStyleOf", () => {
     expect(deck.frames[0]?.html).toContain('class="beamer-block block-title-filled"');
   });
 
+  it("テーマ読込の前の色定義とテーマ内 alias の時点値を描画に使う", () => {
+    const source = deckWithExtra(`\\definecolor{brand}{HTML}{0000FF}
+\\usetheme{corporate}
+\\definecolor{brand}{HTML}{FFFF00}
+\\setbeamercolor{block title}{bg=snapshot}`).replace(
+      "\\begin{frame}{T}x",
+      "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}",
+    );
+    const fs = fakeFs({
+      "beamerthemecorporate.sty": "\\colorlet{snapshot}{brand}",
+    });
+    const { deck } = renderDocument(source, 1, (doc) => editingPreviewOptions(doc, fs));
+    expect(deck.css).toContain("--deck-block-title-bg: #0000FF;");
+    expect(deck.frames[0]?.html).toContain('class="beamer-block block-title-filled"');
+  });
+
   it.each([
+    {
+      name: "テーマのブロック背景を preamble-extra で再定義した色名で描く",
+      theme: "\\definecolor{band}{HTML}{0000FF}\\setbeamercolor{block title}{fg=blue,bg=band}",
+      extra: "\\definecolor{band}{HTML}{FFFF00}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
+    {
+      name: "テーマの colorlet より後の definecolor を使う",
+      theme: "\\colorlet{band}{blue}\\definecolor{band}{HTML}{FFFF00}",
+      extra: "\\setbeamercolor{block title}{fg=blue,bg=band}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
     {
       name: "未対応の背景色のあとに文字色を指定",
       theme: "\\definecolor{darkbrand}{cmyk}{1,1,0,0.4}\\setbeamercolor{block title}{bg=darkbrand}",

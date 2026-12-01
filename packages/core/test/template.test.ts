@@ -6,6 +6,7 @@ import {
   graphicsPathsOf,
   joinImageSearchPath,
   mergePreviewStyles,
+  orderedPreviewColorSources,
   parseLength,
   templateImagePaths,
   templateReferencesOf,
@@ -168,27 +169,50 @@ describe("xcolor の混色式", () => {
     ).toBe("BF0000");
   });
 
-  it("文書ごとの抽出器は先行テンプレートの色名を後続層で使い、別文書へ漏らさない", () => {
-    const extract = createPreviewStyleExtractor();
-    expect(extract("\\definecolor{corpblue}{HTML}{123456}").colors).toEqual({});
+  it("文書ごとの最終パレットは先行テンプレートの色名を後続層で使い、別文書へ漏らさない", () => {
+    const extract = createPreviewStyleExtractor([
+      "\\definecolor{corpblue}{HTML}{123456}",
+      "\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}",
+    ]);
     expect(extract("\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}").blocks).toEqual({
       colors: { normal: { titleFg: "FFFFFF", titleBg: "0E2741" } },
     });
     expect(extractPreviewStyle("\\setbeamercolor{structure}{fg=corpblue}").colors).toEqual({});
   });
 
-  it("後続の定義は同名色を置き換え、未対応の再定義で以前の色に戻らない", () => {
-    const extract = createPreviewStyleExtractor();
-    const titleBackground = () =>
-      extract("\\setbeamercolor{block title}{bg=brand}").blocks?.colors.normal?.titleBg;
-    extract("\\definecolor{brand}{HTML}{123456}");
-    extract("\\colorlet{accent}{brand!50!black}");
-    extract("\\definecolor{brand}{RGB}{0,0,255}");
-    expect(titleBackground()).toBe("0000FF");
-    extract("\\definecolor{brand}{cmyk}{1,1,0,0.4}");
-    expect(titleBackground()).toBe(false);
-    extract("\\colorlet{brand}{accent}");
-    expect(titleBackground()).toBe("091A2B");
+  it("最終パレットは後の定義を使い、alias は代入時点の値を保持する", () => {
+    const extract = createPreviewStyleExtractor([
+      "\\definecolor{brand}{HTML}{123456}\\colorlet{snapshot}{brand}",
+      "\\definecolor{brand}{RGB}{0,0,255}",
+    ]);
+    expect(extract("\\setbeamercolor{block title}{bg=brand}").blocks?.colors.normal?.titleBg).toBe(
+      "0000FF",
+    );
+    expect(extract("\\setbeamercolor{block body}{bg=snapshot}").blocks?.colors.normal?.bodyBg).toBe(
+      "123456",
+    );
+    const unsupported = createPreviewStyleExtractor([
+      "\\definecolor{brand}{HTML}{123456}",
+      "\\definecolor{brand}{cmyk}{1,1,0,0.4}",
+    ]);
+    expect(
+      unsupported("\\setbeamercolor{block title}{bg=brand}").blocks?.colors.normal?.titleBg,
+    ).toBe(false);
+  });
+
+  it("テンプレートの色定義を preamble-extra の読み込み位置へ挿入する", () => {
+    const preamble =
+      "\\definecolor{band}{HTML}{0000FF}\n\\usetheme{corporate}\n\\definecolor{band}{HTML}{FFFF00}";
+    const sources = orderedPreviewColorSources(preamble, [
+      { index: preamble.indexOf("\\usetheme"), text: "\\colorlet{snapshot}{band}" },
+    ]);
+    const extract = createPreviewStyleExtractor(sources);
+    expect(extract("\\setbeamercolor{block title}{bg=band}").blocks?.colors.normal?.titleBg).toBe(
+      "FFFF00",
+    );
+    expect(extract("\\setbeamercolor{block body}{bg=snapshot}").blocks?.colors.normal?.bodyBg).toBe(
+      "0000FF",
+    );
   });
 });
 

@@ -316,6 +316,36 @@ describe("exportHtml", () => {
     expect(result.placeholders).toEqual([]);
   });
 
+  it.each([
+    {
+      name: "preamble-extra redefines a theme color used by the theme block",
+      theme: "\\definecolor{band}{HTML}{0000FF}\\setbeamercolor{block title}{fg=blue,bg=band}",
+      extra: "\\definecolor{band}{HTML}{FFFF00}",
+    },
+    {
+      name: "a later definecolor wins over an earlier colorlet in the theme",
+      theme: "\\colorlet{band}{blue}\\definecolor{band}{HTML}{FFFF00}",
+      extra: "\\setbeamercolor{block title}{fg=blue,bg=band}",
+    },
+  ])("$name", async ({ theme, extra }) => {
+    const { dir, input } = await fixture(`\\documentclass{beamer}
+%% preamble-extra:begin
+\\usetheme{corporate}
+${extra}
+%% preamble-extra:end
+\\begin{document}
+\\begin{frame}{Styled}\\begin{block}{Title}x\\end{block}\\end{frame}
+\\end{document}`);
+    await writeFile(join(dir, "beamerthemecorporate.sty"), theme);
+
+    const result = await exportHtml({ inputPath: input });
+    const css = await readFile(join(result.outputPath, "deck.css"), "utf8");
+    const html = await readFile(result.indexPath, "utf8");
+    expect(css).toContain("--deck-block-title-fg: #0000FF;");
+    expect(css).toContain("--deck-block-title-bg: #FFFF00;");
+    expect(html).toContain("beamer-block block-title-filled");
+  });
+
   it("lists template PDF logos and backgrounds that HTML cannot show", async () => {
     const { dir, input } = await fixture(`\\documentclass{beamer}
 %% preamble-extra:begin

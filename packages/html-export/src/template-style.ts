@@ -5,6 +5,7 @@ import {
   type DeckDocument,
   joinImageSearchPath,
   mergePreviewStyles,
+  orderedPreviewColorSources,
   type PreviewStyle,
   templateReferencesOf,
 } from "@beamer-editor/core";
@@ -55,8 +56,7 @@ export async function nodePreviewBaseStyle(
 ): Promise<PreviewStyle> {
   const root = resolve(deckDirectory);
   const directories = await templateDirectories(root);
-  const styles: PreviewStyle[] = [];
-  const extractStyle = createPreviewStyleExtractor();
+  const templates: { text: string; index: number }[] = [];
   for (const reference of templateReferencesOf(doc)) {
     const candidates =
       reference.kind === "theme"
@@ -65,10 +65,15 @@ export async function nodePreviewBaseStyle(
     for (const candidate of candidates) {
       const text = await readTextFile(root, candidate);
       if (text === undefined) continue;
-      styles.push(extractStyle(text));
+      templates.push({ text, index: reference.span.start - doc.preambleExtra.span.start });
       break;
     }
   }
+  const styles: PreviewStyle[] = [];
+  const extractStyle = createPreviewStyleExtractor(
+    orderedPreviewColorSources(doc.preambleExtra.tex, templates),
+  );
+  for (const template of templates) styles.push(extractStyle(template.text));
   styles.push(extractStyle(doc.preambleExtra.tex));
   const merged = mergePreviewStyles(...styles);
   const resolveExact = async (path: string): Promise<string | undefined> => {

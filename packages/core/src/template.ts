@@ -548,6 +548,56 @@ function expandMacroPath(imagePath: string, text: string): string {
   return found?.value ?? imagePath;
 }
 
+function previewColorPalette(sources: readonly string[]): Map<string, string> {
+  const palette = new Map<string, string>(Object.entries(XCOLOR_BASE));
+  for (const source of sources) {
+    const text = blankComments(source);
+    const groupsOf = (command: string, count: number) =>
+      commandGroups(text, command, count, source);
+    const events = [
+      ...[...groupsOf("definecolor", 3)].map((event) => ({ ...event, type: "define" as const })),
+      ...[...groupsOf("colorlet", 2)].map((event) => ({ ...event, type: "alias" as const })),
+    ].sort((a, b) => a.index - b.index);
+    for (const event of events) {
+      const [name, first, second] = event.groups;
+      const colorName = (name ?? "").trim();
+      const hex =
+        event.type === "define"
+          ? colorFromModel(first ?? "", second ?? "")
+          : resolveColorExpression(first ?? "", (candidate) => palette.get(candidate));
+      if (hex) palette.set(colorName, hex);
+      else palette.delete(colorName);
+    }
+  }
+  return palette;
+}
+
+/** Color source inserted at a direct template reference in a preamble. */
+export interface PreviewTemplateColorSource {
+  text: string;
+  /** Offset within the preamble-extra source. */
+  index: number;
+}
+
+/**
+ * Split a preamble around direct template loads, preserving TeX's color-definition
+ * order. Templates are not recursively expanded.
+ */
+export function orderedPreviewColorSources(
+  preamble: string,
+  templates: readonly PreviewTemplateColorSource[],
+): string[] {
+  const sources: string[] = [];
+  let cursor = 0;
+  for (const template of [...templates].sort((a, b) => a.index - b.index)) {
+    const index = Math.max(cursor, Math.min(template.index, preamble.length));
+    sources.push(preamble.slice(cursor, index), template.text);
+    cursor = index;
+  }
+  sources.push(preamble.slice(cursor));
+  return sources;
+}
+
 /**
  * 標準の Beamer / xcolor / fontspec 記法からプレビュー用スタイルを抽出する(近似)。
  * 解釈するもの: \definecolor(HTML/RGB/rgb/gray)・\colorlet、xcolor の混色式(`blue!75!black` 等)、
@@ -568,23 +618,6 @@ function extractPreviewStyleWithPalette(
   const text = blankComments(source);
   const groupsOf = (command: string, count: number) => commandGroups(text, command, count, source);
   const style: PreviewStyle = { colors: {}, fonts: {} };
-
-  // Retain the established permissive behavior of resolving a layer after all of
-  // its definitions have been collected, while carrying them to later layers.
-  for (const { groups } of groupsOf("definecolor", 3)) {
-    const [name, model, spec] = groups as [string, string, string];
-    const hex = colorFromModel(model, spec);
-    const colorName = name.trim();
-    if (hex) palette.set(colorName, hex);
-    else palette.delete(colorName);
-  }
-  for (const { groups } of groupsOf("colorlet", 2)) {
-    const [name, other] = groups as [string, string];
-    const hex = resolveColor(other);
-    const colorName = name.trim();
-    if (hex) palette.set(colorName, hex);
-    else palette.delete(colorName);
-  }
 
   for (const { groups } of groupsOf("setbeamercolor", 2)) {
     const [key, spec] = groups as [string, string];
@@ -750,12 +783,13 @@ function extractPreviewStyleWithPalette(
 }
 
 /** Make an extractor for one document's templates and preamble. */
-export function createPreviewStyleExtractor(): (
+export function createPreviewStyleExtractor(
+  colorSources: readonly string[],
+): (
   source: string,
   imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
 ) => PreviewStyle {
-  // Names persist through a document's layers and remain private to this extractor.
-  const palette = new Map<string, string>(Object.entries(XCOLOR_BASE));
+  const palette = previewColorPalette(colorSources);
   return (source, imageSpans) => extractPreviewStyleWithPalette(source, imageSpans, palette);
 }
 
@@ -764,7 +798,7 @@ export function extractPreviewStyle(
   source: string,
   imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
 ): PreviewStyle {
-  return createPreviewStyleExtractor()(source, imageSpans);
+  return createPreviewStyleExtractor([source])(source, imageSpans);
 }
 
 const BEAMER_COLOR_ROLES_BY_ROLE: Record<StyleColorRole, true> = {

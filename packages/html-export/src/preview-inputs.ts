@@ -11,6 +11,7 @@ import {
   locateManagedPreamble,
   mergePreviewStyles,
   missingTemplateImageMessage,
+  orderedPreviewColorSources,
   type PreviewStyle,
   type SourceSpan,
   styleImageOverrides,
@@ -132,9 +133,19 @@ function baseStyleAndAssetsOf(
   replacedTemplateDiagnostics: NonNullable<EditingPreviewOptions["replacedTemplateDiagnostics"]>;
 } {
   const preambleImageSpans: Partial<Record<"logo" | "background", SourceSpan>> = {};
-  const extractStyle = createPreviewStyleExtractor();
+  const resolvedTemplates = resolveTemplates(doc, fs);
+  const extractStyle = createPreviewStyleExtractor(
+    orderedPreviewColorSources(
+      doc.preambleExtra.tex,
+      resolvedTemplates.flatMap(({ reference, resolved }) =>
+        resolved === null
+          ? []
+          : [{ text: resolved.text, index: reference.span.start - doc.preambleExtra.span.start }],
+      ),
+    ),
+  );
   const layers = [
-    ...resolveTemplates(doc, fs).flatMap(({ reference, resolved }) =>
+    ...resolvedTemplates.flatMap(({ reference, resolved }) =>
       resolved === null
         ? []
         : [
