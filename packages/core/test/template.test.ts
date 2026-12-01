@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDeck } from "../src/parser.js";
 import {
+  createPreviewStyleExtractor,
   extractPreviewStyle,
   graphicsPathsOf,
   joinImageSearchPath,
@@ -166,6 +167,29 @@ describe("xcolor の混色式", () => {
       extractPreviewStyle("\\setbeamercolor{alerted text}{fg=red!75!black}").colors.alert,
     ).toBe("BF0000");
   });
+
+  it("文書ごとの抽出器は先行テンプレートの色名を後続層で使い、別文書へ漏らさない", () => {
+    const extract = createPreviewStyleExtractor();
+    expect(extract("\\definecolor{corpblue}{HTML}{123456}").colors).toEqual({});
+    expect(extract("\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}").blocks).toEqual({
+      colors: { normal: { titleFg: "FFFFFF", titleBg: "0E2741" } },
+    });
+    expect(extractPreviewStyle("\\setbeamercolor{structure}{fg=corpblue}").colors).toEqual({});
+  });
+
+  it("後続の定義は同名色を置き換え、未対応の再定義で以前の色に戻らない", () => {
+    const extract = createPreviewStyleExtractor();
+    const titleBackground = () =>
+      extract("\\setbeamercolor{block title}{bg=brand}").blocks?.colors.normal?.titleBg;
+    extract("\\definecolor{brand}{HTML}{123456}");
+    extract("\\colorlet{accent}{brand!50!black}");
+    extract("\\definecolor{brand}{RGB}{0,0,255}");
+    expect(titleBackground()).toBe("0000FF");
+    extract("\\definecolor{brand}{cmyk}{1,1,0,0.4}");
+    expect(titleBackground()).toBe(false);
+    extract("\\colorlet{brand}{accent}");
+    expect(titleBackground()).toBe("091A2B");
+  });
 });
 
 describe("ブロックの配色と形", () => {
@@ -209,6 +233,41 @@ describe("ブロックの配色と形", () => {
         example: { bodyBg: false },
       },
     });
+  });
+
+  it("* の前後に空白やコメントがあっても先行する配色と title の親を解除する", () => {
+    expect(
+      extractPreviewStyle(`\\setbeamercolor{block title}{fg=white,bg=blue}
+\\setbeamercolor % comment
+* % comment
+{block title}{bg=yellow}`).blocks,
+    ).toEqual({
+      colors: { normal: { titleFg: null, titleBg: "FFFF00", titleParentCleared: true } },
+    });
+  });
+
+  it("コメント後の実際の空行は引数探索を打ち切り、連続するコメント行は許す", () => {
+    const base = "\\setbeamercolor{block title}{fg=white,bg=blue}\n";
+    expect(
+      extractPreviewStyle(`${base}\\setbeamercolor % comment
+
+*{block title}{bg=yellow}`).blocks,
+    ).toEqual({ colors: { normal: { titleFg: "FFFFFF", titleBg: "0000FF" } } });
+    expect(
+      extractPreviewStyle(`${base}\\setbeamercolor % first
+% second
+* % third
+% fourth
+{block title}{bg=yellow}`).blocks,
+    ).toEqual({
+      colors: { normal: { titleFg: null, titleBg: "FFFF00", titleParentCleared: true } },
+    });
+  });
+
+  it("空行を越えて * は読まない", () => {
+    expect(
+      extractPreviewStyle("\\setbeamercolor\n\n*{block title}{bg=yellow}").blocks,
+    ).toBeUndefined();
   });
 
   it("解釈不能な bg は明示的な解除と区別し、fg を保持する", () => {

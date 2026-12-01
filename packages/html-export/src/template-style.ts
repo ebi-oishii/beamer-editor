@@ -1,8 +1,8 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  createPreviewStyleExtractor,
   type DeckDocument,
-  extractPreviewStyle,
   joinImageSearchPath,
   mergePreviewStyles,
   type PreviewStyle,
@@ -56,6 +56,7 @@ export async function nodePreviewBaseStyle(
   const root = resolve(deckDirectory);
   const directories = await templateDirectories(root);
   const styles: PreviewStyle[] = [];
+  const extractStyle = createPreviewStyleExtractor();
   for (const reference of templateReferencesOf(doc)) {
     const candidates =
       reference.kind === "theme"
@@ -64,11 +65,11 @@ export async function nodePreviewBaseStyle(
     for (const candidate of candidates) {
       const text = await readTextFile(root, candidate);
       if (text === undefined) continue;
-      styles.push(extractPreviewStyle(text));
+      styles.push(extractStyle(text));
       break;
     }
   }
-  styles.push(extractPreviewStyle(doc.preambleExtra.tex));
+  styles.push(extractStyle(doc.preambleExtra.tex));
   const merged = mergePreviewStyles(...styles);
   const resolveExact = async (path: string): Promise<string | undefined> => {
     if (extname(path)) return (await actualFile(root, path)) !== undefined ? path : undefined;

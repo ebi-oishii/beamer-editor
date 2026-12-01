@@ -153,6 +153,19 @@ describe("baseStyleOf", () => {
     });
   });
 
+  it("テンプレートで定義した色名を preamble-extra のブロック混色で使う", () => {
+    const source = deckWithExtra(
+      "\\usetheme{corporate}\n\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}",
+    ).replace("\\begin{frame}{T}x", "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}");
+    const fs = fakeFs({
+      "beamerthemecorporate.sty": "\\definecolor{corpblue}{HTML}{123456}",
+    });
+    const { deck } = renderDocument(source, 1, (doc) => editingPreviewOptions(doc, fs));
+    expect(deck.css).toContain("--deck-block-title-fg: #FFFFFF;");
+    expect(deck.css).toContain("--deck-block-title-bg: #0E2741;");
+    expect(deck.frames[0]?.html).toContain('class="beamer-block block-title-filled"');
+  });
+
   it.each([
     {
       name: "未対応の背景色のあとに文字色を指定",
@@ -162,9 +175,9 @@ describe("baseStyleOf", () => {
       bg: undefined,
     },
     {
-      name: "* 付きで先行する文字色を解除",
+      name: "空白を挟んだ * 付きで先行する文字色を解除",
       theme: "\\setbeamercolor{block title}{fg=white,bg=blue}",
-      extra: "\\setbeamercolor*{block title}{bg=yellow}",
+      extra: "\\setbeamercolor *{block title}{bg=yellow}",
       fg: "var(--deck-text, #000)",
       bg: "#FFFF00",
     },

@@ -3,8 +3,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import {
   blankComments,
+  createPreviewStyleExtractor,
   type DeckDocument,
-  extractPreviewStyle,
   graphicsPathsOf,
   isCurrentManagedPreamble,
   joinImageSearchPath,
@@ -132,13 +132,14 @@ function baseStyleAndAssetsOf(
   replacedTemplateDiagnostics: NonNullable<EditingPreviewOptions["replacedTemplateDiagnostics"]>;
 } {
   const preambleImageSpans: Partial<Record<"logo" | "background", SourceSpan>> = {};
+  const extractStyle = createPreviewStyleExtractor();
   const layers = [
     ...resolveTemplates(doc, fs).flatMap(({ reference, resolved }) =>
       resolved === null
         ? []
         : [
             {
-              style: extractPreviewStyle(resolved.text),
+              style: extractStyle(resolved.text),
               source: "template" as const,
               span: reference.span,
               templatePath: resolved.path,
@@ -147,7 +148,7 @@ function baseStyleAndAssetsOf(
           ],
     ),
     {
-      style: extractPreviewStyle(doc.preambleExtra.tex, preambleImageSpans),
+      style: extractStyle(doc.preambleExtra.tex, preambleImageSpans),
       source: "preamble" as const,
       span: doc.preambleExtra.span,
     },

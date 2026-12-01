@@ -288,9 +288,10 @@ describe("exportHtml", () => {
 %% preamble-extra:begin
 \\usepackage{templates/corp/beamerthemecorp}
 \\setbeamercolor{alerted text}{fg=red}
+\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}
 %% preamble-extra:end
 \\begin{document}
-\\begin{frame}{Styled}x\\end{frame}
+\\begin{frame}{Styled}\\begin{block}{Title}x\\end{block}\\end{frame}
 \\end{document}`);
     await mkdir(join(dir, "templates", "corp", "assets"), { recursive: true });
     await writeFile(
@@ -307,6 +308,9 @@ describe("exportHtml", () => {
     const html = await readFile(result.indexPath, "utf8");
     expect(css).toContain("123456");
     expect(css).toContain("FF0000");
+    expect(css).toContain("--deck-block-title-fg: #FFFFFF;");
+    expect(css).toContain("--deck-block-title-bg: #0E2741;");
+    expect(html).toContain("beamer-block block-title-filled");
     expect(html).not.toContain("templates/corp/assets/");
     expect(await readdir(join(result.outputPath, "assets"))).toHaveLength(2);
     expect(result.placeholders).toEqual([]);
