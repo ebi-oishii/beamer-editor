@@ -254,7 +254,7 @@ describe("ブロックの配色と形", () => {
     expect(style.blocks).toEqual({
       colors: {
         alerted: { titleBg: "BF0000", titleFg: null, titleParentCleared: true },
-        example: { bodyBg: false },
+        example: { bodyFg: null, bodyBg: false },
       },
     });
   });
@@ -331,6 +331,19 @@ describe("ブロックの配色と形", () => {
 \\setbeamercolor{block body}{fg=}`).blocks,
     ).toEqual({
       colors: { normal: { titleFg: "FF0000", titleBg: null, bodyFg: null, bodyBg: "FFFF00" } },
+    });
+  });
+
+  it("解釈不能な fg は先行する文字色だけを解除し、背景色を保持する", () => {
+    const earlier = extractPreviewStyle(`\\setbeamercolor{block title}{fg=yellow,bg=yellow}
+\\setbeamercolor{block body example}{fg=white,bg=white}`);
+    const later = extractPreviewStyle(`\\setbeamercolor{block title}{fg=brandtext}
+\\setbeamercolor{block body example}{fg=structure.fg}`);
+    expect(mergePreviewStyles(earlier, later).blocks).toEqual({
+      colors: {
+        normal: { titleFg: null, titleBg: "FFFF00" },
+        example: { bodyFg: null, bodyBg: "FFFFFF" },
+      },
     });
   });
 

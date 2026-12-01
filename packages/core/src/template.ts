@@ -214,7 +214,8 @@ export interface PreviewStyle {
 export type PreviewBlockKind = "normal" | "alerted" | "example";
 
 /**
- * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は明示的な解除、false は解釈不能な bg。
+ * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は色の解除、false は解釈不能な bg。
+ * 解釈不能な fg も解除として扱い、先行する文字色を既定の文字色に戻す。
  * 解釈不能な bg に対応する fg は保持し、その bg が有効な間は描画側で隠す。
  */
 export interface PreviewBlockColors {
@@ -652,8 +653,7 @@ function extractPreviewStyleWithPalette(
       if (name === "bg") {
         colors[bgSlot] = value === "" ? null : (resolveColor(value) ?? false);
       } else if (name === "fg") {
-        const fg = value === "" ? null : resolveColor(value);
-        if (value === "" || fg !== null) colors[fgSlot] = fg;
+        colors[fgSlot] = value === "" ? null : resolveColor(value);
       }
     }
     if (Object.keys(colors).length > 0) blocks.colors[target.kind] = colors;

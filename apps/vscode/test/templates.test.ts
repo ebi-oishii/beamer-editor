@@ -205,6 +205,15 @@ describe("baseStyleOf", () => {
       bg: undefined,
     },
     {
+      name: "解釈不能になった文字色を既定色へ戻す",
+      theme: `\\definecolor{brandtext}{HTML}{000000}
+\\setbeamercolor{block title}{fg=yellow}
+\\setbeamercolor{block title}{fg=brandtext,bg=yellow}`,
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,1}",
+      fg: undefined,
+      bg: "#FFFF00",
+    },
+    {
       name: "空白を挟んだ * 付きで先行する文字色を解除",
       theme: "\\setbeamercolor{block title}{fg=white,bg=blue}",
       extra: "\\setbeamercolor *{block title}{bg=yellow}",
