@@ -586,6 +586,13 @@ async function runPreviewCheck(
       diagnostic.affectedFrames.some((number) => selected.has(number))
     );
   });
+  const selectedFrames = frames.filter(
+    (frame) => selected === undefined || selected.has(frame.number),
+  );
+  if (parsed.capture !== undefined && selectedFrames.length === 0) {
+    writeError("E_INPUT", "撮影できる frame がありません", parsed.json, sink);
+    return exitCodeForError("E_INPUT");
+  }
   let checks: string[] | PreviewCheckStatus[] = ["renderer", "image-references"];
   let layoutUnavailable: string | undefined;
   let captureResult: import("./chromium-pipe.ts").CaptureResult | undefined;
@@ -648,9 +655,6 @@ async function runPreviewCheck(
     };
   });
   const summary = previewCheckSummary(diagnostics);
-  const selectedFrames = frames.filter(
-    (frame) => selected === undefined || selected.has(frame.number),
-  );
   if (parsed.json) {
     sink.stdout.write(
       `${JSON.stringify({ file: input, checks, frames: selectedFrames, diagnostics, summary, ...(captureResult === undefined ? {} : { capture: { output: parsed.capture, scope: "html-without-fragments", overlay: 1, ...captureResult } }) }, null, 2)}\n`,
@@ -804,6 +808,54 @@ function compactMessage(value: unknown) {
   return typeof value === "string" ? value.replaceAll(/\s+/g, " ").slice(0, 240) : undefined;
 }
 
+type InputRevision = {
+  contents: Buffer;
+  device: bigint;
+  inode: bigint;
+  size: bigint;
+  modified: bigint;
+  changed: bigint;
+};
+
+async function inputRevision(input: string): Promise<InputRevision> {
+  const path = resolve(input);
+  const before = await stat(path, { bigint: true });
+  const contents = await readFile(path);
+  const after = await stat(path, { bigint: true });
+  if (
+    before.dev !== after.dev ||
+    before.ino !== after.ino ||
+    before.size !== after.size ||
+    before.mtimeNs !== after.mtimeNs ||
+    before.ctimeNs !== after.ctimeNs
+  )
+    throw new Error("入力ファイルの読み取り中に変更されました。");
+  return {
+    contents,
+    device: after.dev,
+    inode: after.ino,
+    size: after.size,
+    modified: after.mtimeNs,
+    changed: after.ctimeNs,
+  };
+}
+
+async function inputIsUnchanged(input: string, original: InputRevision): Promise<boolean> {
+  try {
+    const current = await inputRevision(input);
+    return (
+      Buffer.compare(current.contents, original.contents) === 0 &&
+      current.device === original.device &&
+      current.inode === original.inode &&
+      current.size === original.size &&
+      current.modified === original.modified &&
+      current.changed === original.changed
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface VerificationReportFile {
   writeFile(contents: string): Promise<void>;
   close(): Promise<void>;
@@ -824,11 +876,13 @@ export async function writeVerificationReport(
   output: string,
   contents: string,
   io: VerificationReportIO = nodeVerificationReportIO,
+  afterWrite?: () => Promise<void>,
 ): Promise<void> {
   let file: VerificationReportFile | undefined;
   try {
     file = await io.openFile(output, "wx");
     await file.writeFile(contents);
+    await afterWrite?.();
     await file.close();
     file = undefined;
   } catch (error) {
@@ -849,7 +903,24 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${parsed.report}`, parsed.json);
     return exitCodeForError("E_OUTPUT_EXISTS");
   }
+  let original: InputRevision;
+  try {
+    original = await inputRevision(input);
+  } catch (error) {
+    writeError("E_IO", `入力を固定できません: ${input}: ${errorMessage(error)}`, parsed.json);
+    return exitCodeForError("E_IO");
+  }
+  const changed = async () => {
+    if (await inputIsUnchanged(input, original)) return false;
+    writeError(
+      "E_IO",
+      `検証中に入力が変更されました。保存後に再実行してください: ${input}`,
+      parsed.json,
+    );
+    return true;
+  };
   const lint = await captureCommand((sink) => runLint(input, true, sink));
+  if (await changed()) return EXIT_CODE.operationalFailure;
   const check = await captureCommand((sink) =>
     runCheck(
       { input, tectonic: parsed.tectonic, json: true, write: false, error: undefined },
@@ -857,6 +928,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       sink,
     ),
   );
+  if (await changed()) return EXIT_CODE.operationalFailure;
   const preview = await captureCommand((sink) =>
     runPreviewCheck(
       {
@@ -871,6 +943,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       sink,
     ),
   );
+  if (await changed()) return EXIT_CODE.operationalFailure;
   const parseOutput = ({ exitCode, stdout, stderr }: CapturedCommand) => ({
     exitCode,
     stdout: jsonOutput(stdout),
@@ -918,29 +991,17 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
     browserStatus,
     diagnostics,
     visual: { status: "unreviewed", browserRequested: parsed.layout },
-    ...(parsed.report === undefined ? {} : { report: parsed.report }),
+    ...(parsed.report === undefined
+      ? {}
+      : { report: { output: parsed.report, status: "completed" as const } }),
   };
-  if (output !== undefined) {
-    try {
-      await writeVerificationReport(
-        output,
-        `${JSON.stringify({ ...result, details: parsedOutputs }, null, 2)}\n`,
+  const writeSummary = (finalExitCode: number, report: unknown = result.report) => {
+    if (parsed.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ...result, exitCode: finalExitCode, ...(report === undefined ? {} : { report }) })}\n`,
       );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${parsed.report}`, parsed.json);
-        return exitCodeForError("E_OUTPUT_EXISTS");
-      }
-      writeError(
-        "E_IO",
-        `レポートを保存できません: ${parsed.report}: ${errorMessage(error)}`,
-        parsed.json,
-      );
-      return exitCodeForError("E_IO");
+      return;
     }
-  }
-  if (parsed.json) process.stdout.write(`${JSON.stringify(result)}\n`);
-  else {
     for (const check of checks) {
       const error = check.error ? ` ${check.error.code} ${check.error.message ?? ""}` : "";
       process.stdout.write(`${check.name}: ${check.status} (${check.exitCode})${error}\n`);
@@ -952,18 +1013,72 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
         diagnostic.frame === undefined
           ? ""
           : ` frame ${diagnostic.frame.number}${diagnostic.frame.label == null ? "" : ` (${diagnostic.frame.label})`}`;
-      const location =
-        diagnostic.location === undefined
-          ? ""
-          : ` ${diagnostic.location.line}:${diagnostic.location.column}`;
+      const location = diagnostic.location
+        ? ` ${diagnostic.location.line}:${diagnostic.location.column}`
+        : diagnostic.sourceLines
+          ? ` ${diagnostic.sourceLines.start}${diagnostic.sourceLines.end === diagnostic.sourceLines.start ? "" : `-${diagnostic.sourceLines.end}`}`
+          : "";
       process.stdout.write(
         `${diagnostic.check} ${diagnostic.severity} ${diagnostic.code}${frame}${location}\n`,
       );
     }
-    process.stdout.write(`visual: unreviewed\n`);
-    if (parsed.report !== undefined) process.stdout.write(`report: ${parsed.report}\n`);
-    process.stdout.write(`${input}: verify exit ${exitCode}\n`);
+    process.stdout.write("visual: unreviewed\n");
+    if (typeof report === "string") process.stdout.write(`report: ${report}\n`);
+    else if (report !== undefined) {
+      const state = report as { output?: unknown; status?: unknown };
+      process.stdout.write(`report: ${String(state.status)} ${String(state.output)}\n`);
+    }
+    process.stdout.write(`${input}: verify exit ${finalExitCode}\n`);
+  };
+  if (output !== undefined) {
+    try {
+      const afterWrite = async () => {
+        if (await inputIsUnchanged(input, original)) return;
+        throw Object.assign(
+          new Error("検証中に入力が変更されました。保存後に再実行してください。"),
+          {
+            code: "E_INPUT_CHANGED",
+          },
+        );
+      };
+      if (dependencies.writeVerificationReport)
+        await dependencies.writeVerificationReport(
+          output,
+          `${JSON.stringify({ ...result, details: parsedOutputs }, null, 2)}\n`,
+          afterWrite,
+        );
+      else
+        await writeVerificationReport(
+          output,
+          `${JSON.stringify({ ...result, details: parsedOutputs }, null, 2)}\n`,
+          undefined,
+          afterWrite,
+        );
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code === "EEXIST" ? "E_OUTPUT_EXISTS" : "E_IO";
+      const message =
+        code === "E_OUTPUT_EXISTS"
+          ? `出力先は既に存在します: ${parsed.report}`
+          : `レポートを保存できません: ${parsed.report}: ${errorMessage(error)}`;
+      const inputChanged = (error as NodeJS.ErrnoException).code === "E_INPUT_CHANGED";
+      if (inputChanged) {
+        writeError(
+          "E_IO",
+          "検証中に入力が変更されました。保存後に再実行してください。",
+          parsed.json,
+        );
+        return EXIT_CODE.operationalFailure;
+      }
+      writeSummary(EXIT_CODE.operationalFailure, {
+        output: parsed.report,
+        status: "unavailable",
+        reason: compactMessage(message),
+      });
+      writeError(code, message, parsed.json);
+      return EXIT_CODE.operationalFailure;
+    }
   }
+  writeSummary(exitCode);
   return exitCode;
 }
 
@@ -1351,6 +1466,12 @@ export interface CliDependencies {
     options: { flag: "wx" },
   ) => Promise<void>;
   cleanupSnapshotDirectory?: (path: string) => Promise<void>;
+  /** Test seam for the final report publication boundary. */
+  writeVerificationReport?: (
+    output: string,
+    contents: string,
+    afterWrite?: () => Promise<void>,
+  ) => Promise<void>;
 }
 
 export interface ParsedSnapshotArgs {

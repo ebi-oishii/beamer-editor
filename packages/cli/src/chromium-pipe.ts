@@ -181,6 +181,8 @@ async function captureFrames(
   sessionId: string,
   { directory, frames }: CaptureRequest,
 ): Promise<CaptureResult> {
+  if (frames.length === 0)
+    return { status: "unavailable", files: [], message: "撮影できる frame がありません。" };
   let reserved: string | undefined;
   const captures: BrowserCapture[] = [];
   try {

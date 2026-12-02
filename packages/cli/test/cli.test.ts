@@ -334,6 +334,25 @@ describe("deck preview-check", () => {
     });
   });
 
+  it("rejects capture before starting the browser when the deck has no frames", async () => {
+    const source = await fixture("empty.tex", String.raw`\begin{document}\end{document}`);
+    const inspectSavedPreview = vi.fn<CliDependencies["inspectSavedPreview"] & {}>();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["preview-check", source.path, "--layout", "--capture", "images", "--json"], {
+          inspectSavedPreview,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(inspectSavedPreview).not.toHaveBeenCalled();
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_INPUT", message: "撮影できる frame がありません" },
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("keeps completed findings when a capture transport is unavailable", async () => {
     const input = join(ROOT, "fixtures/preview-phase3/layout.slide.tex");
     const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
@@ -1658,6 +1677,130 @@ describe("deck verify", () => {
       expect(output).not.toContain("XeTeX output ".repeat(30));
       const details = JSON.parse(await readFile(report, "utf8"));
       expect(details.details.check.stderr.error.message).toBe(log);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("rejects a stale verification when the input changes during compilation", async () => {
+    const source = await fixture(
+      "verify-revision.tex",
+      String.raw`\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(source.path, String.raw`\begin{document}\begin{frame}{After}`, "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toEqual({
+        error: { code: "E_IO", message: expect.stringContaining("検証中に入力が変更されました") },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("rejects a save that changes while publishing its report", async () => {
+    const source = await fixture(
+      "verify-report-revision.tex",
+      String.raw`\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const writeVerificationReport: NonNullable<CliDependencies["writeVerificationReport"]> = async (
+      _output,
+      _contents,
+      afterWrite,
+    ) => {
+      await writeFile(source.path, String.raw`\begin{document}\begin{frame}{After}`, "utf8");
+      await afterWrite?.();
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], {
+          compileDeckFrames,
+          writeVerificationReport,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_IO", message: expect.stringContaining("検証中に入力が変更されました") },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("keeps diagnostics in stdout when report publication fails", async () => {
+    const source = join(ROOT, "fixtures/validation-review/missing.slide.tex");
+    const report = join(await temporaryDirectory(), "missing-parent", "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const summary = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(summary).toMatchObject({
+        exitCode: EXIT_CODE.operationalFailure,
+        report: { output: report, status: "unavailable" },
+      });
+      expect(summary.diagnostics).toContainEqual(
+        expect.objectContaining({ check: "lint", code: "L004", severity: "error" }),
+      );
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_IO" },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
+  it("uses source lines in the human summary when a check diagnostic has no location", async () => {
+    const source = await fixture(
+      "verify-lines.tex",
+      String.raw`\begin{document}\begin{frame}{One}valid\end{frame}\end{document}`,
+    );
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [
+        {
+          kind: "overfull-hbox" as const,
+          message: "Overfull",
+          excessPt: 2,
+          frame: null,
+          sourceLines: { start: 5, end: 6 },
+        },
+      ],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(EXIT_CODE.lintWarning);
+      expect(stdout.mock.calls.map(([value]) => String(value)).join("")).toContain(
+        "check warning overfull-hbox 5-6",
+      );
     } finally {
       stdout.mockRestore();
     }
