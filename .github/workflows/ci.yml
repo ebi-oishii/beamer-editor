@@ -64,6 +64,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Windows で CLI の回帰テストを実行する
+        if: runner.os == 'Windows'
+        run: pnpm exec vitest run packages/cli/test/cli.test.ts
       - name: Windows でも配布スクリプトの回帰テストを実行する
         if: runner.os == 'Windows'
         run: pnpm --dir apps/vscode exec vitest run test/packaging-scripts.test.ts

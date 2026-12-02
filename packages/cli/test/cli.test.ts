@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -14,6 +14,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   type CompileDeckFramesRequest,
   findDeckFrames,
@@ -35,8 +36,23 @@ import {
 const ROOT = resolve(import.meta.dirname, "../../..");
 const require = createRequire(import.meta.url);
 // tsx executes workspace TypeScript and its .js-specifier imports in the subprocess just like Node ESM.
-const tsxLoader = require.resolve("tsx");
+const tsxLoader = pathToFileURL(require.resolve("tsx")).href;
 const temporaryDirectories: string[] = [];
+
+const directoryLinkType = process.platform === "win32" ? "junction" : "dir";
+
+async function symlinkDirectory(target: string, path: string): Promise<void> {
+  await symlink(target, path, directoryLinkType);
+}
+
+function symlinkDirectorySync(target: string, path: string): void {
+  symlinkSync(target, path, directoryLinkType);
+}
+
+function removeDirectoryLink(path: string): void {
+  if (process.platform === "win32") rmdirSync(path);
+  else unlinkSync(path);
+}
 
 async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(`${tmpdir()}/beamer-editor-cli-`);
@@ -1169,10 +1185,10 @@ describe("deck snapshot", () => {
     );
     expect(code).toBe(EXIT_CODE.success);
     expect(stdout.split("\n")).toEqual([
-      `talk.tex: frame 1 (intro) page 1 -> ${output}/frame-000001-page-000001.png`,
-      `talk.tex: frame 1 (intro) page 2 -> ${output}/frame-000001-page-000002.png`,
-      `talk.tex: frame 3 page 1 -> ${output}/frame-000003-page-000001.png`,
-      `talk.tex: frame 4 (結果) page 7 -> ${output}/frame-000004-page-000007.png`,
+      `talk.tex: frame 1 (intro) page 1 -> ${join(output, "frame-000001-page-000001.png")}`,
+      `talk.tex: frame 1 (intro) page 2 -> ${join(output, "frame-000001-page-000002.png")}`,
+      `talk.tex: frame 3 page 1 -> ${join(output, "frame-000003-page-000001.png")}`,
+      `talk.tex: frame 4 (結果) page 7 -> ${join(output, "frame-000004-page-000007.png")}`,
       "",
     ]);
   });
@@ -1245,7 +1261,10 @@ describe("deck snapshot", () => {
     const file = `${directory}/file`;
     await writeFile(file, "content\n", "utf8");
     const dangling = `${directory}/dangling`;
-    await symlink(`${directory}/absent`, dangling);
+    const absent = `${directory}/absent`;
+    await mkdir(absent);
+    await symlinkDirectory(absent, dangling);
+    await rm(absent, { recursive: true });
     for (const path of [file, dangling]) {
       const { code, stderr } = await snapshot(
         ["talk.tex", "-o", path, "--json"],
@@ -1275,7 +1294,7 @@ describe("deck snapshot", () => {
   it("allows a symlink to a directory as the output parent", async () => {
     const directory = await temporaryDirectory();
     const parent = `${directory}/output-parent`;
-    await symlink(directory, parent);
+    await symlinkDirectory(directory, parent);
     const output = `${parent}/snapshots`;
     const { code, stderr } = await snapshot(
       ["talk.tex", "-o", output],
@@ -1296,7 +1315,7 @@ describe("deck snapshot", () => {
     await mkdir(secondParent);
     await mkdir(`${secondParent}/snapshots`);
     await writeFile(`${secondParent}/snapshots/keep.txt`, "keep\n", "utf8");
-    await symlink(firstParent, parent);
+    await symlinkDirectory(firstParent, parent);
     const output = `${parent}/snapshots`;
     let retargeted = false;
     const image = (page: number) => ({
@@ -1305,8 +1324,8 @@ describe("deck snapshot", () => {
       height: 1,
       get png() {
         if (!retargeted) {
-          rmSync(parent);
-          symlinkSync(secondParent, parent);
+          removeDirectoryLink(parent);
+          symlinkDirectorySync(secondParent, parent);
           retargeted = true;
         }
         return new Uint8Array([page]);
@@ -1452,7 +1471,7 @@ describe("deck snapshot", () => {
         compiled,
       );
       expect(code).toBe(EXIT_CODE.success);
-      expect(stdout).toBe(`talk.tex: ${line} -> ${output}/${file}\n`);
+      expect(stdout).toBe(`talk.tex: ${line} -> ${join(output, file)}\n`);
       expect((await readdir(output)).sort()).toEqual([".deck-snapshot-complete", file]);
     }
     for (const [frame, message] of [
