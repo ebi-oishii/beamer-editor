@@ -1347,6 +1347,7 @@ describe("deck snapshot", () => {
     expect(JSON.parse(stderr).error.code).toBe("E_IO");
     await expect(stat(`${firstParent}/snapshots`)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(`${secondParent}/snapshots/keep.txt`, "utf8")).resolves.toBe("keep\n");
+    await expect(readFile(join(output, "keep.txt"), "utf8")).resolves.toBe("keep\n");
   });
 
   it("removes the directory it created when a PNG write fails", async () => {
