@@ -960,7 +960,8 @@ function localReferenceCandidates(
       : reference.kind === "package"
         ? `${reference.name}${reference.name.endsWith(".sty") ? "" : ".sty"}`
         : reference.name;
-  const names = reference.kind === "input" && extname(name) === "" ? [name, `${name}.tex`] : [name];
+  // Tectonic tries the .tex fallback even when the literal name already contains a suffix.
+  const names = reference.kind === "input" ? [name, `${name}.tex`] : [name];
   return [
     ...new Set([
       ...names.flatMap((item) => [resolve(dirname(containing), item), resolve(root, item)]),

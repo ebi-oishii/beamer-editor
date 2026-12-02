@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type CompileDeckFramesRequest,
+  compileDeckFrames,
   findDeckFrames,
   PdfExportError,
   type PdfExportProgress,
@@ -1840,6 +1841,64 @@ describe("deck verify", () => {
       stderr.mockRestore();
     }
   });
+
+  it.each([
+    [String.raw`\input{slides.shared}`, "slides.shared.tex"],
+    [String.raw`\input slides.shared`, "slides.shared.tex"],
+    [String.raw`\input{slides.tex}`, "slides.tex.tex"],
+  ])(
+    "tracks the .tex fallback for %s when the input changes during compilation",
+    async (input, filename) => {
+      const source = await fixture(
+        "verify-dotted-input.tex",
+        `\\documentclass{beamer}\n%% deck-source-version: 1\n${input}\n\\begin{document}\n\\begin{frame}{One}Valid\\end{frame}\n\\end{document}\n`,
+      );
+      const dependency = join(dirname(source.path), filename);
+      const report = join(dirname(source.path), "verify.json");
+      await writeFile(dependency, "% valid local input\n", "utf8");
+      const realCompile = process.env.TECTONIC_INTEGRATION === "1";
+      const compileThenSave: NonNullable<CliDependencies["compileDeckFrames"]> = async (
+        request,
+      ) => {
+        const result = realCompile
+          ? await compileDeckFrames(request)
+          : { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+        await writeFile(
+          dependency,
+          "% changed local input\n\\undefinedVerifyTestCommand\n",
+          "utf8",
+        );
+        return result;
+      };
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        expect(
+          await run(["verify", source.path, "--report", report, "--json"], {
+            compileDeckFrames: compileThenSave,
+          }),
+        ).toBe(EXIT_CODE.operationalFailure);
+        expect(JSON.parse(String(stderr.mock.calls[0]?.[0])).error).toMatchObject({
+          code: "E_IO",
+          message: expect.stringContaining("検証中に入力が変更されました"),
+        });
+        expect(stdout).not.toHaveBeenCalled();
+        await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+      if (realCompile) {
+        const checked = runCli("check", source.path, "--json");
+        expect(checked.status).toBe(EXIT_CODE.operationalFailure);
+        expect(JSON.parse(checked.stderr).error).toMatchObject({
+          code: "E_COMPILE",
+          message: expect.stringContaining("Undefined control sequence"),
+        });
+      }
+    },
+    15_000,
+  );
 
   it("rejects a stale verification when a nested theme dependency changes during compilation", async () => {
     const source = await fixture(
