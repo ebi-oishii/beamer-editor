@@ -856,6 +856,41 @@ type TeXReference =
   | { kind: "theme"; name: string; variant: string }
   | { kind: "input"; name: string };
 
+function unbracedInputName(source: string, from: number): string | undefined {
+  let cursor = from;
+  while (cursor < source.length) {
+    const character = source[cursor];
+    if (character === "%") {
+      while (cursor < source.length && source[cursor] !== "\n") cursor++;
+      if (source[cursor] === "\n") cursor++;
+    } else if (character !== undefined && /\s/.test(character)) cursor++;
+    else break;
+  }
+  if (source[cursor] === "{") return undefined;
+  let name = "";
+  let quoted = false;
+  while (cursor < source.length) {
+    const character = source[cursor];
+    if (character === "%") {
+      while (cursor < source.length && source[cursor] !== "\n") cursor++;
+      if (source[cursor] === "\n") cursor++;
+      continue;
+    }
+    if (character === '"') {
+      quoted = !quoted;
+      cursor++;
+      continue;
+    }
+    if (character === undefined || (!quoted && /\s/.test(character))) break;
+    if (!quoted && character === "\\") return name || undefined;
+    if (!quoted && "{}".includes(character)) return undefined;
+    if (quoted && (character === "\n" || character === "\r")) return undefined;
+    name += character;
+    cursor++;
+  }
+  return quoted ? undefined : name || undefined;
+}
+
 /** Literal local references only: TeX runtime and macro-generated dependencies are intentionally excluded. */
 function texReferences(contents: Buffer): TeXReference[] {
   const original = contents.toString("utf8");
@@ -903,6 +938,11 @@ function texReferences(contents: Buffer): TeXReference[] {
   for (const match of source.matchAll(/\\(?:input|include)\s*\{([^{}]*)\}/g)) {
     if (!executableStarts.has(match.index)) continue;
     const name = (match[1] ?? "").trim();
+    if (name && !/[\\#]/.test(name)) references.push({ kind: "input", name });
+  }
+  for (const token of texTokens(original)) {
+    if (token.kind !== "command" || token.name !== "input") continue;
+    const name = unbracedInputName(original, token.end);
     if (name && !/[\\#]/.test(name)) references.push({ kind: "input", name });
   }
   return references;
@@ -1015,10 +1055,10 @@ const nodeVerificationReportIO: VerificationReportIO = {
 /** Stage under the canonical parent, then atomically publish without replacing an existing report. */
 export async function writeVerificationReport(
   output: string,
-  contents: string,
+  contents: string | ((publishedOutput: string) => string),
   io: VerificationReportIO = nodeVerificationReportIO,
   afterWrite?: () => Promise<void>,
-): Promise<void> {
+): Promise<string> {
   const parent = await io.canonicalDirectory(dirname(output));
   const finalPath = join(parent, basename(output));
   let stagingDirectory: string | undefined;
@@ -1026,11 +1066,12 @@ export async function writeVerificationReport(
   try {
     stagingDirectory = await io.makeTemporaryDirectory(join(parent, ".deck-verify-"));
     file = await io.openFile(join(stagingDirectory, "report.json"), "wx");
-    await file.writeFile(contents);
+    await file.writeFile(typeof contents === "string" ? contents : contents(finalPath));
     await file.close();
     file = undefined;
     await afterWrite?.();
     await io.linkFile(join(stagingDirectory, "report.json"), finalPath);
+    return finalPath;
   } catch (error) {
     if (file !== undefined) {
       await file.close().catch(() => undefined);
@@ -1143,6 +1184,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       ? {}
       : { report: { output: parsed.report, status: "completed" as const } }),
   };
+  let successfulReport = result.report;
   const writeSummary = (finalExitCode: number, report: unknown = result.report) => {
     if (parsed.json) {
       process.stdout.write(
@@ -1171,8 +1213,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       );
     }
     process.stdout.write("visual: unreviewed\n");
-    if (typeof report === "string") process.stdout.write(`report: ${report}\n`);
-    else if (report !== undefined) {
+    if (report !== undefined) {
       const state = report as { output?: unknown; status?: unknown };
       process.stdout.write(`report: ${String(state.status)} ${String(state.output)}\n`);
     }
@@ -1189,19 +1230,20 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
           },
         );
       };
-      if (dependencies.writeVerificationReport)
-        await dependencies.writeVerificationReport(
-          output,
-          `${JSON.stringify({ ...result, details: parsedOutputs }, null, 2)}\n`,
-          afterWrite,
-        );
-      else
-        await writeVerificationReport(
-          output,
-          `${JSON.stringify({ ...result, details: parsedOutputs }, null, 2)}\n`,
-          undefined,
-          afterWrite,
-        );
+      const reportContents = (publishedOutput: string) =>
+        `${JSON.stringify(
+          {
+            ...result,
+            report: { output: publishedOutput, status: "completed" },
+            details: parsedOutputs,
+          },
+          null,
+          2,
+        )}\n`;
+      const publishedOutput = dependencies.writeVerificationReport
+        ? await dependencies.writeVerificationReport(output, reportContents, afterWrite)
+        : await writeVerificationReport(output, reportContents, undefined, afterWrite);
+      successfulReport = { output: publishedOutput, status: "completed" as const };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code === "EEXIST" ? "E_OUTPUT_EXISTS" : "E_IO";
       const message =
@@ -1226,7 +1268,7 @@ async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies
       return EXIT_CODE.operationalFailure;
     }
   }
-  writeSummary(exitCode);
+  writeSummary(exitCode, successfulReport);
   return exitCode;
 }
 
@@ -1617,9 +1659,9 @@ export interface CliDependencies {
   /** Test seam for the final report publication boundary. */
   writeVerificationReport?: (
     output: string,
-    contents: string,
+    contents: (publishedOutput: string) => string,
     afterWrite?: () => Promise<void>,
-  ) => Promise<void>;
+  ) => Promise<string>;
 }
 
 export interface ParsedSnapshotArgs {

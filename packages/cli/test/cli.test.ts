@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -1625,6 +1626,59 @@ describe("deck verify", () => {
     expect(await readdir(first)).toEqual(["raced.json", "verify.json"]);
   });
 
+  it("reports the committed canonical report path after its lexical parent is retargeted", async () => {
+    const root = await temporaryDirectory();
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await mkdir(first);
+    await mkdir(second);
+    const alias = join(root, "report-parent");
+    await symlinkDirectory(first, alias);
+    const source = await fixture(
+      "verify-canonical-report.tex",
+      String.raw`\begin{document}\begin{frame}{One}valid\end{frame}\end{document}`,
+    );
+    const report = join(alias, "verify.json");
+    await writeFile(join(second, "verify.json"), "keep", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const publishReport: NonNullable<CliDependencies["writeVerificationReport"]> = async (
+      output,
+      contents,
+      afterWrite,
+    ) =>
+      writeVerificationReport(output, contents, undefined, async () => {
+        removeDirectoryLink(alias);
+        await symlinkDirectory(second, alias);
+        await afterWrite?.();
+      });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], {
+          compileDeckFrames,
+          writeVerificationReport: publishReport,
+        }),
+      ).toBe(EXIT_CODE.lintWarning);
+      const expected = join(await realpath(first), "verify.json");
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0])).report).toEqual({
+        output: expected,
+        status: "completed",
+      });
+      expect(JSON.parse(await readFile(expected, "utf8")).report).toEqual({
+        output: expected,
+        status: "completed",
+      });
+      expect(await readFile(join(second, "verify.json"), "utf8")).toBe("keep");
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it("keeps an unavailable layout reason compact and writes the full command outputs to its report", async () => {
     const source = await fixture(
       "verify.tex",
@@ -1757,6 +1811,36 @@ describe("deck verify", () => {
     }
   });
 
+  it.each([
+    [
+      "an extensionless filename after comment trivia",
+      " % a comment before the literal filename\nlocal-extra",
+      "local-extra.tex",
+    ],
+    ["a quoted filename", ' "extra file.tex"', "extra file.tex"],
+    ["a quoted filename segment with a suffix", ' "extra file".ltx', "extra file.ltx"],
+    ["a filename continued across a comment", " ex% split\ntra.tex", "extra.tex"],
+  ])("rejects a stale verification when an unbraced input uses %s", async (_case, input, filename) => {
+    const source = await fixture(
+      "verify-unbraced-input.tex",
+      `\\documentclass{beamer}\\input${input}\\begin{document}\\begin{frame}{Before}valid\\end{frame}\\end{document}`,
+    );
+    const extra = join(dirname(source.path), filename);
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(extra, "% created while compiling\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("rejects a stale verification when a nested theme dependency changes during compilation", async () => {
     const source = await fixture(
       "verify-theme.tex",
@@ -1800,6 +1884,7 @@ describe("deck verify", () => {
     ) => {
       await writeFile(source.path, String.raw`\begin{document}\begin{frame}{After}`, "utf8");
       await afterWrite?.();
+      return resolve(_output);
     };
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
