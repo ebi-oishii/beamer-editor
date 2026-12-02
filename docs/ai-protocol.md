@@ -37,7 +37,7 @@
 
 `preview-check` は保存済みの入力だけを対象にする。通常は変更フレームを `--frame` で絞る。プリアンブル、`%% style`、`.sty`、共通画像・素材を変更した場合は影響フレームを検査し、影響範囲を特定できなければデッキ全体を検査する。`--layout` は各対象フレームの先頭オーバーレイについて、部分組版画像を差し込む前の HTML をブラウザーで検査する。見た目を判断する場合は、同じ保存版の編集プレビューを目視し、PDF 組版画像と見比べる。目視できない場合は、その確認を未実施と報告する。GUI 操作が要件なら、診断だけで終えず対象を実際に操作して確認する。
 
-確認結果を短く渡すときは `deck verify <file> --layout --tectonic <path> --report <new-file> --json` を使う。`verify` の check は常に全デッキであり、画像の確認範囲とは独立している。初回、背景・フォント・共通設定の変更、影響範囲が確定できない変更では `preview-check --layout --capture <new-directory>` も全フレームで実行する。差分が明確な再確認だけは、`verify` を全体に実行した上で `preview-check --frame <addr> --layout --capture <new-directory>` によって対象フレームの画像を開く。capture は先頭オーバーレイ・部分組版画像なしの HTML なので、PDF、生ブロック、後続オーバーレイ、GUI 操作を確認したことにはならない。目視・PDF・GUI のそれぞれを未実施と成功から区別して報告する。
+確認結果を短く渡すときは `deck verify <file> --layout --tectonic <path> --report <new-file> --json` を使う。`verify` の check は常に全デッキであり、画像の確認範囲とは独立している。実行中の保存を検出するため、入力 `.tex` と字面どおりのローカル `\input` / `\include`、`\usepackage` / `\RequirePackage`、Beamer theme（`templates/<dir>/` を含む）を再帰的に追跡する。マクロで動的に決まる依存や TeX 実行時の検索は追跡外なので、共通資材を変えたら保存後に verify をやり直す。初回、背景・フォント・共通設定の変更、影響範囲が確定できない変更では `preview-check --layout --capture <new-directory>` も全フレームで実行する。差分が明確な再確認だけは、`verify` を全体に実行した上で `preview-check --frame <addr> --layout --capture <new-directory>` によって対象フレームの画像を開く。capture は先頭オーバーレイ・部分組版画像なしの HTML なので、PDF、生ブロック、後続オーバーレイ、GUI 操作を確認したことにはならない。目視・PDF・GUI のそれぞれを未実施と成功から区別して報告する。
 
 既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザー検査が `unavailable` の場合、エラー診断があっても終了コードは 3 になる。stdout の確定済み `diagnostics` と `checks[].message` の理由を報告する。入力・使用法などの操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
 

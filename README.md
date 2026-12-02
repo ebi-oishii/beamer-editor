@@ -101,7 +101,7 @@ pnpm --silent --dir packages/cli deck verify talk.slide.tex --layout --tectonic 
 
 `deck verify` は lint、全デッキの `check`、編集プレビュー検査の実行状態と終了コードをまとめ、診断は重大度・コード・該当フレーム・位置を中心に出します。コマンド全体は 3（操作失敗）、2（検査エラー）、1（警告）、0（成功・情報のみ）の優先順で終了します。`--layout` は全フレームをブラウザー検査します。`--report <新規ファイル>` を付けると、各コマンドの stdout と stderr の JSON を詳細レポートに残します。目視で確認したフレームと PDF・GUI の確認状況は別に記録してください。
 
-検証中に入力の `.tex` が変更された場合は、終了コード 3 で再実行を促します。検査後に詳細レポートだけの保存に失敗した場合は、終了コード 3 と stderr のエラーに加え、stdout に診断の要約を返します。`--report` を指定したときの要約 JSON には保存先と `report.status`（`completed` または `unavailable`）が入ります。撮影対象のフレームが 0 件の場合は `E_INPUT` で終了し、撮影先は作成しません。
+検証中に入力の `.tex`、そこから字面どおりに参照するローカルの `\input` / `\include`、`\usepackage` / `\RequirePackage`、Beamer theme（`templates/<dir>/` を含む）が変更・新規作成された場合は、終了コード 3 で再実行を促します。これは再帰的に追跡しますが、マクロで動的に決まる依存関係、TeX 実行時の検索、任意の `TEXINPUTS` は対象外です。詳細レポートは実体の親ディレクトリで完成後に既存ファイルを置換せず公開します。保存に失敗した場合は、終了コード 3 と stderr のエラーに加え、stdout に診断の要約を返します。`--report` を指定したときの要約 JSON には保存先と `report.status`（`completed` または `unavailable`）が入ります。撮影対象のフレームが 0 件の場合は `E_INPUT` で終了し、撮影先は作成しません。
 
 ### デッキ編集スキルの生成
 

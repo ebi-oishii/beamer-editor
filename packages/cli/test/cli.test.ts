@@ -4,13 +4,11 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  open,
   readdir,
   readFile,
   rm,
   stat,
   symlink,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1566,22 +1564,12 @@ describe("deck snapshot", () => {
 });
 
 describe("deck verify", () => {
-  it("removes only its own unfinished report and leaves an existing report alone", async () => {
+  it("removes only its own unfinished staged report and leaves an existing report alone", async () => {
     const output = join(await temporaryDirectory(), "verify.json");
     const writeFailure = new Error("disk full");
     await expect(
-      writeVerificationReport(output, "partial", {
-        openFile: async (path, flags) => {
-          const handle = await open(path, flags);
-          return {
-            writeFile: async (contents) => {
-              await handle.writeFile(contents);
-              throw writeFailure;
-            },
-            close: () => handle.close(),
-          };
-        },
-        removeFile: unlink,
+      writeVerificationReport(output, "partial", undefined, async () => {
+        throw writeFailure;
       }),
     ).rejects.toBe(writeFailure);
     await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1594,6 +1582,47 @@ describe("deck verify", () => {
       code: "EEXIST",
     });
     expect(await readFile(existing, "utf8")).toBe("keep");
+  });
+
+  it("publishes from the canonical parent and never replaces a raced report", async () => {
+    const root = await temporaryDirectory();
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await mkdir(first);
+    await mkdir(second);
+    const alias = join(root, "report-parent");
+    await symlinkDirectory(first, alias);
+    const output = join(alias, "verify.json");
+    let absentBeforeHook = false;
+    await writeVerificationReport(output, "published", undefined, async () => {
+      await expect(stat(join(first, "verify.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      absentBeforeHook = true;
+    });
+    expect(absentBeforeHook).toBe(true);
+    expect(await readFile(join(first, "verify.json"), "utf8")).toBe("published");
+
+    const switched = join(alias, "switched.json");
+    await writeFile(join(second, "switched.json"), "keep", "utf8");
+    const writeFailure = new Error("hook failure");
+    await expect(
+      writeVerificationReport(switched, "stale", undefined, async () => {
+        removeDirectoryLink(alias);
+        await symlinkDirectory(second, alias);
+        throw writeFailure;
+      }),
+    ).rejects.toBe(writeFailure);
+    await expect(stat(join(first, "switched.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(second, "switched.json"), "utf8")).toBe("keep");
+    expect(await readdir(first)).toEqual(["verify.json"]);
+
+    const raced = join(first, "raced.json");
+    await expect(
+      writeVerificationReport(raced, "loser", undefined, async () => {
+        await writeFile(raced, "winner", { flag: "wx" });
+      }),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(raced, "utf8")).toBe("winner");
+    expect(await readdir(first)).toEqual(["raced.json", "verify.json"]);
   });
 
   it("keeps an unavailable layout reason compact and writes the full command outputs to its report", async () => {
@@ -1701,6 +1730,52 @@ describe("deck verify", () => {
         error: { code: "E_IO", message: expect.stringContaining("検証中に入力が変更されました") },
       });
       await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("rejects a stale verification when a literal local package changes during compilation", async () => {
+    const source = await fixture(
+      "verify-package.tex",
+      String.raw`\documentclass{beamer}\usepackage{local-style}\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const localStyle = join(dirname(source.path), "local-style.sty");
+    await writeFile(localStyle, "\\ProvidesPackage{local-style}\n", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(localStyle, "\\ProvidesPackage{local-style}\n% changed\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("rejects a stale verification when a nested theme dependency changes during compilation", async () => {
+    const source = await fixture(
+      "verify-theme.tex",
+      String.raw`\documentclass{beamer}\usetheme{local}\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const theme = join(dirname(source.path), "beamerthemelocal.sty");
+    const nested = join(dirname(source.path), "nested-style.sty");
+    await writeFile(theme, "\\RequirePackage{nested-style}\n", "utf8");
+    await writeFile(nested, "\\ProvidesPackage{nested-style}\n", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(nested, "\\ProvidesPackage{nested-style}\n% changed\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
     } finally {
       stderr.mockRestore();
     }

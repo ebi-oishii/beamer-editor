@@ -18,14 +18,15 @@
  */
 
 import {
+  link,
   lstat,
   mkdir,
+  mkdtemp,
   open,
   readFile,
   realpath,
   rm,
   stat,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -45,6 +46,7 @@ import {
   type PdfExportResult,
 } from "@beamer-editor/compiler";
 import {
+  blankComments,
   formatDeck,
   frameLabel,
   framesOf,
@@ -53,6 +55,7 @@ import {
   lintSource,
   parseDeck,
   sourceLocation,
+  texTokens,
 } from "@beamer-editor/core";
 import {
   editingPreviewOptions,
@@ -809,6 +812,10 @@ function compactMessage(value: unknown) {
 }
 
 type InputRevision = {
+  files: Map<string, FileRevision | null>;
+};
+
+type FileRevision = {
   contents: Buffer;
   device: bigint;
   inode: bigint;
@@ -817,9 +824,13 @@ type InputRevision = {
   changed: bigint;
 };
 
-async function inputRevision(input: string): Promise<InputRevision> {
-  const path = resolve(input);
+async function fileRevision(path: string): Promise<FileRevision> {
   const before = await stat(path, { bigint: true });
+  if (!before.isFile()) {
+    const error = new Error(`通常ファイルではありません: ${path}`) as NodeJS.ErrnoException;
+    error.code = "E_NONREGULAR";
+    throw error;
+  }
   const contents = await readFile(path);
   const after = await stat(path, { bigint: true });
   if (
@@ -840,16 +851,140 @@ async function inputRevision(input: string): Promise<InputRevision> {
   };
 }
 
+type TeXReference =
+  | { kind: "package"; name: string }
+  | { kind: "theme"; name: string; variant: string }
+  | { kind: "input"; name: string };
+
+/** Literal local references only: TeX runtime and macro-generated dependencies are intentionally excluded. */
+function texReferences(contents: Buffer): TeXReference[] {
+  const original = contents.toString("utf8");
+  const source = blankComments(original);
+  const executableStarts = new Set(
+    [...texTokens(original)]
+      .filter(
+        (token) =>
+          token.kind === "command" &&
+          [
+            "usepackage",
+            "RequirePackage",
+            "usetheme",
+            "usecolortheme",
+            "usefonttheme",
+            "useinnertheme",
+            "useoutertheme",
+            "input",
+            "include",
+          ].includes(token.name),
+      )
+      .map((token) => token.start),
+  );
+  const references: TeXReference[] = [];
+  for (const match of source.matchAll(
+    /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g,
+  )) {
+    if (!executableStarts.has(match.index)) continue;
+    for (const name of (match[1] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item && !/[\\#]/.test(item)))
+      references.push({ kind: "package", name });
+  }
+  for (const match of source.matchAll(
+    /\\use(?:(color|font|inner|outer))?theme\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g,
+  )) {
+    if (!executableStarts.has(match.index)) continue;
+    for (const name of (match[2] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item && !/[\\#]/.test(item)))
+      references.push({ kind: "theme", name, variant: match[1] ?? "" });
+  }
+  for (const match of source.matchAll(/\\(?:input|include)\s*\{([^{}]*)\}/g)) {
+    if (!executableStarts.has(match.index)) continue;
+    const name = (match[1] ?? "").trim();
+    if (name && !/[\\#]/.test(name)) references.push({ kind: "input", name });
+  }
+  return references;
+}
+
+function localReferenceCandidates(
+  reference: TeXReference,
+  containing: string,
+  root: string,
+  templateDirectories: readonly string[],
+): string[] {
+  const name =
+    reference.kind === "theme"
+      ? `beamer${reference.variant}theme${reference.name}${reference.name.endsWith(".sty") ? "" : ".sty"}`
+      : reference.kind === "package"
+        ? `${reference.name}${reference.name.endsWith(".sty") ? "" : ".sty"}`
+        : reference.name;
+  const names = reference.kind === "input" && extname(name) === "" ? [name, `${name}.tex`] : [name];
+  return [
+    ...new Set([
+      ...names.flatMap((item) => [resolve(dirname(containing), item), resolve(root, item)]),
+      ...(reference.kind === "theme"
+        ? templateDirectories.map((directory) => resolve(root, "templates", directory, name))
+        : []),
+    ]),
+  ];
+}
+
+async function inputRevision(input: string): Promise<InputRevision> {
+  const source = resolve(input);
+  const root = resolve(dirname(source));
+  const templateDirectories = nodeTemplateFileSystem(root).templateDirs();
+  const files = new Map<string, FileRevision | null>();
+  const pending = [source];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (path === undefined || files.has(path)) continue;
+    try {
+      const revision = await fileRevision(path);
+      files.set(path, revision);
+      for (const reference of texReferences(revision.contents)) {
+        for (const candidate of localReferenceCandidates(
+          reference,
+          path,
+          root,
+          templateDirectories,
+        )) {
+          if (!files.has(candidate)) pending.push(candidate);
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (path === source || !["ENOENT", "ENOTDIR", "E_NONREGULAR"].includes(code ?? ""))
+        throw error;
+      // Keep literal missing candidates too: creating one while verify runs invalidates the result.
+      files.set(path, null);
+    }
+  }
+  return { files };
+}
+
+function fileRevisionsEqual(left: FileRevision | null, right: FileRevision | null) {
+  if (left === null || right === null) return left === right;
+  return (
+    Buffer.compare(left.contents, right.contents) === 0 &&
+    left.device === right.device &&
+    left.inode === right.inode &&
+    left.size === right.size &&
+    left.modified === right.modified &&
+    left.changed === right.changed
+  );
+}
+
 async function inputIsUnchanged(input: string, original: InputRevision): Promise<boolean> {
   try {
     const current = await inputRevision(input);
     return (
-      Buffer.compare(current.contents, original.contents) === 0 &&
-      current.device === original.device &&
-      current.inode === original.inode &&
-      current.size === original.size &&
-      current.modified === original.modified &&
-      current.changed === original.changed
+      current.files.size === original.files.size &&
+      [...original.files].every(
+        ([path, revision]) =>
+          current.files.has(path) && fileRevisionsEqual(revision, current.files.get(path) ?? null),
+      )
     );
   } catch {
     return false;
@@ -862,35 +997,48 @@ interface VerificationReportFile {
 }
 
 interface VerificationReportIO {
+  canonicalDirectory(path: string): Promise<string>;
+  makeTemporaryDirectory(prefix: string): Promise<string>;
   openFile(path: string, flags: "wx"): Promise<VerificationReportFile>;
-  removeFile(path: string): Promise<void>;
+  linkFile(existingPath: string, newPath: string): Promise<void>;
+  removeDirectory(path: string): Promise<void>;
 }
 
 const nodeVerificationReportIO: VerificationReportIO = {
+  canonicalDirectory: realpath,
+  makeTemporaryDirectory: mkdtemp,
   openFile: (path, flags) => open(path, flags),
-  removeFile: unlink,
+  linkFile: link,
+  removeDirectory: (path) => rm(path, { recursive: true, force: true }),
 };
 
-/** Reserve the report exclusively and remove an incomplete write before returning. */
+/** Stage under the canonical parent, then atomically publish without replacing an existing report. */
 export async function writeVerificationReport(
   output: string,
   contents: string,
   io: VerificationReportIO = nodeVerificationReportIO,
   afterWrite?: () => Promise<void>,
 ): Promise<void> {
+  const parent = await io.canonicalDirectory(dirname(output));
+  const finalPath = join(parent, basename(output));
+  let stagingDirectory: string | undefined;
   let file: VerificationReportFile | undefined;
   try {
-    file = await io.openFile(output, "wx");
+    stagingDirectory = await io.makeTemporaryDirectory(join(parent, ".deck-verify-"));
+    file = await io.openFile(join(stagingDirectory, "report.json"), "wx");
     await file.writeFile(contents);
-    await afterWrite?.();
     await file.close();
     file = undefined;
+    await afterWrite?.();
+    await io.linkFile(join(stagingDirectory, "report.json"), finalPath);
   } catch (error) {
     if (file !== undefined) {
       await file.close().catch(() => undefined);
-      await io.removeFile(output).catch(() => undefined);
     }
     throw error;
+  } finally {
+    if (stagingDirectory !== undefined)
+      await io.removeDirectory(stagingDirectory).catch(() => undefined);
   }
 }
 
