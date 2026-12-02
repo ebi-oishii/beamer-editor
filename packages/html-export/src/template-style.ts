@@ -1,10 +1,11 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  createPreviewStyleExtractor,
   type DeckDocument,
-  extractPreviewStyle,
   joinImageSearchPath,
   mergePreviewStyles,
+  orderedPreviewColorSources,
   type PreviewStyle,
   templateReferencesOf,
 } from "@beamer-editor/core";
@@ -55,7 +56,7 @@ export async function nodePreviewBaseStyle(
 ): Promise<PreviewStyle> {
   const root = resolve(deckDirectory);
   const directories = await templateDirectories(root);
-  const styles: PreviewStyle[] = [];
+  const templates: { text: string; index: number }[] = [];
   for (const reference of templateReferencesOf(doc)) {
     const candidates =
       reference.kind === "theme"
@@ -64,11 +65,16 @@ export async function nodePreviewBaseStyle(
     for (const candidate of candidates) {
       const text = await readTextFile(root, candidate);
       if (text === undefined) continue;
-      styles.push(extractPreviewStyle(text));
+      templates.push({ text, index: reference.span.start - doc.preambleExtra.span.start });
       break;
     }
   }
-  styles.push(extractPreviewStyle(doc.preambleExtra.tex));
+  const styles: PreviewStyle[] = [];
+  const extractStyle = createPreviewStyleExtractor(
+    orderedPreviewColorSources(doc.preambleExtra.tex, templates),
+  );
+  for (const template of templates) styles.push(extractStyle(template.text));
+  styles.push(extractStyle(doc.preambleExtra.tex));
   const merged = mergePreviewStyles(...styles);
   const resolveExact = async (path: string): Promise<string | undefined> => {
     if (extname(path)) return (await actualFile(root, path)) !== undefined ? path : undefined;

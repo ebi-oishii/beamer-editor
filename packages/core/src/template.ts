@@ -203,6 +203,52 @@ export interface PreviewStyle {
    */
   imageSearchPaths?: string[];
   footer?: string;
+  /** ブロック(block / alertblock / exampleblock)の配色と形。指定があるときだけ持つ。 */
+  blocks?: PreviewBlockStyle;
+}
+
+/**
+ * ブロックの種類。Beamer の色名 `block title` / `block title alerted` / `block title example`
+ * (body も同様)の接尾辞に対応する。
+ */
+export type PreviewBlockKind = "normal" | "alerted" | "example";
+
+/**
+ * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は色の解除、false は解釈不能な色。
+ * 解釈不能な fg は明示的な指定として保持し、描画側が同じ部位の背景色とのコントラストを選ぶ。
+ * 解釈不能な bg に対応する fg は保持し、その bg が有効な間は描画側で隠す。
+ */
+export interface PreviewBlockColors {
+  titleFg?: string | null | false;
+  titleBg?: string | null | false;
+  bodyFg?: string | null | false;
+  bodyBg?: string | null | false;
+  /** \setbeamercolor* で title の既定の親を解除した。 */
+  titleParentCleared?: true;
+}
+
+/**
+ * preamble-extra / テンプレートの `\setbeamercolor{block title}` 等と
+ * `\setbeamertemplate{blocks}[rounded]` から読んだブロックの見た目(近似)。
+ *
+ * 色の指定・解除は種類と部位ごとに保持する。継承は Beamer 既定
+ * (beamercolorthemedefault.sty)に合わせてプレビューが解く:
+ * - `block title` は `parent=structure`、`block title alerted` は `parent=alerted text`、
+ *   `block title example` は `parent=example text`。よって title の fg が無ければ
+ *   その種類の文字色(structure / alert / example)になり、bg が無ければ帯は無い。
+ *   \setbeamercolor* で既定の親を解除した title は通常の本文色を使う。
+ *   alerted / example の title は `block title` の bg を**継がない**
+ * - `block body` / `block body alerted` / `block body example` は親を持たない。
+ *   bg が無ければ箱は無く、fg が無ければ周りの文字色のまま。alerted / example の body は
+ *   `block body` を**継がない**
+ */
+export interface PreviewBlockStyle {
+  colors: Partial<Record<PreviewBlockKind, PreviewBlockColors>>;
+  /**
+   * `\setbeamertemplate{blocks}[rounded][shadow=true]` / `[default]`、
+   * `\useinnertheme[shadow]{rounded}`。書かれていなければ持たない(既定の角形)。
+   */
+  shape?: { rounded: boolean; shadow: boolean };
 }
 
 /** The last declaration for each image slot overrides the base style and earlier declarations. */
@@ -250,6 +296,16 @@ const BEAMER_COLOR_ROLES: Record<string, { fg?: StyleColorRole; bg?: StyleColorR
   "background canvas": { bg: "background" },
 };
 
+/** `\setbeamercolor` のブロック用の色名 → 種類と部位。 */
+const BEAMER_BLOCK_COLORS: Record<string, { kind: PreviewBlockKind; part: "title" | "body" }> = {
+  "block title": { kind: "normal", part: "title" },
+  "block body": { kind: "normal", part: "body" },
+  "block title alerted": { kind: "alerted", part: "title" },
+  "block body alerted": { kind: "alerted", part: "body" },
+  "block title example": { kind: "example", part: "title" },
+  "block body example": { kind: "example", part: "body" },
+};
+
 function hex2(value: number): string {
   return Math.max(0, Math.min(255, Math.round(value)))
     .toString(16)
@@ -280,6 +336,39 @@ function colorFromModel(model: string, spec: string): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * xcolor の色式を RRGGBB にする。色名・6 桁の 16 進に加え、混色 `a!p!b`(p% の a と残りの b)・
+ * `a!p`(残りは white)・連鎖 `a!p1!b!p2!c`(左から順に、途中の結果を次の a として混ぜる)を読む。
+ * p は 0〜100 に丸める。補色 `-red`・`rgb:...`・`structure.fg` のような参照など、それ以外は null。
+ * 混色は RGB の線形補間(xcolor は色のモデルで混ぜるが、gray の基本色も RGB で混ぜて同じ値になる)。
+ */
+function resolveColorExpression(
+  expression: string,
+  lookup: (name: string) => string | undefined,
+): string | null {
+  const channels = (name: string): number[] | null => {
+    const hex = /^[0-9A-Fa-f]{6}$/.test(name) ? name.toUpperCase() : lookup(name);
+    return hex ? [0, 2, 4].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)) : null;
+  };
+  const parts = expression.split("!").map((part) => part.trim());
+  let current = channels(parts[0] as string);
+  for (let i = 1; current && i < parts.length; i += 2) {
+    const percent = parts[i] as string;
+    if (!/^\d*\.?\d+$/.test(percent)) return null;
+    const ratio = Math.min(100, Number(percent)) / 100;
+    const other = channels(parts[i + 1] ?? "white");
+    if (!other) return null;
+    current = current.map((value, c) => value * ratio + (other[c] as number) * (1 - ratio));
+  }
+  return current ? current.map((value) => hex2(value)).join("") : null;
+}
+
+/** `\setbeamertemplate{blocks}[rounded][...]` / `\useinnertheme[...]{rounded}` の shadow(既定 false)。 */
+function shadowOption(options: string | undefined): boolean {
+  const match = /(?:^|,)\s*shadow\s*(?:=\s*(\w+)\s*)?(?:,|$)/.exec(options ?? "");
+  return match !== null && match[1] !== "false";
 }
 
 /** `1.2cm` / `0.1\paperwidth` / `2em`(非対応)などの長さを解釈する。 */
@@ -335,14 +424,26 @@ function balancedGroup(text: string, open: number): { body: string; next: number
 }
 
 /**
- * `from` から空白を読み飛ばす。ただし空行(= \par)は越えない(TeX は long でないマクロの
- * 引数探索を \par で打ち切る)。越えるなら null。コメントは blankComments で空白になっている。
+ * `from` から空白とコメントを読み飛ばす。コメントの行末は読み捨てるが、
+ * 次の空行は \par になるため null を返す。
  */
-function skipArgumentSpace(text: string, from: number): number | null {
+function skipArgumentSpace(source: string, from: number): number | null {
   let cursor = from;
-  let newlines = 0;
-  while (cursor < text.length && /\s/.test(text[cursor] as string)) {
-    if (text[cursor] === "\n" && ++newlines >= 2) return null;
+  let atLineStart = false;
+  while (cursor < source.length) {
+    const ch = source[cursor] as string;
+    if (ch === "%") {
+      const end = source.indexOf("\n", cursor);
+      if (end === -1) return source.length;
+      cursor = end + 1;
+      atLineStart = true;
+      continue;
+    }
+    if (!/\s/.test(ch)) break;
+    if (ch === "\n") {
+      if (atLineStart) return null;
+      atLineStart = true;
+    }
     cursor++;
   }
   return cursor;
@@ -350,18 +451,31 @@ function skipArgumentSpace(text: string, from: number): number | null {
 
 /**
  * `\command{arg1}{arg2}...` の連続する `{}` 引数を読む(オプション `[...]` は 1 つまで読み飛ばす)。
- * コマンド名と引数、引数どうしの間の空白・改行は許す(空行は越えない)。index はコマンドの位置。
+ * コマンド名と引数、`*` と引数どうしの間の空白・改行は許す(空行は越えない)。index はコマンドの位置。
  */
 function* commandGroups(
   text: string,
   command: string,
   count: number,
-): Generator<{ index: number; end: number; options: string | undefined; groups: string[] }> {
-  const pattern = new RegExp(`\\\\${command}\\*?(?=\\s*[\\[{])`, "g");
+  source: string,
+): Generator<{
+  index: number;
+  end: number;
+  starred: boolean;
+  options: string | undefined;
+  groups: string[];
+}> {
+  const pattern = new RegExp(`\\\\${command}(?![A-Za-z@])`, "g");
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0;
-    let cursor = skipArgumentSpace(text, index + match[0].length);
+    let cursor = skipArgumentSpace(source, index + match[0].length);
     if (cursor === null) continue;
+    let starred = false;
+    if (text[cursor] === "*") {
+      starred = true;
+      cursor = skipArgumentSpace(source, cursor + 1);
+      if (cursor === null) continue;
+    }
     let options: string | undefined;
     if (text[cursor] === "[") {
       const close = text.indexOf("]", cursor);
@@ -371,14 +485,14 @@ function* commandGroups(
     }
     const groups: string[] = [];
     for (let i = 0; i < count; i++) {
-      const open = skipArgumentSpace(text, cursor);
+      const open = skipArgumentSpace(source, cursor);
       if (open === null) break;
       const group = balancedGroup(text, open);
       if (!group) break;
       groups.push(group.body);
       cursor = group.next;
     }
-    if (groups.length === count) yield { index, end: cursor, options, groups };
+    if (groups.length === count) yield { index, end: cursor, starred, options, groups };
   }
 }
 
@@ -435,40 +549,78 @@ function expandMacroPath(imagePath: string, text: string): string {
   return found?.value ?? imagePath;
 }
 
+function previewColorPalette(sources: readonly string[]): Map<string, string> {
+  const palette = new Map<string, string>(Object.entries(XCOLOR_BASE));
+  for (const source of sources) {
+    const text = blankComments(source);
+    const groupsOf = (command: string, count: number) =>
+      commandGroups(text, command, count, source);
+    const events = [
+      ...[...groupsOf("definecolor", 3)].map((event) => ({ ...event, type: "define" as const })),
+      ...[...groupsOf("colorlet", 2)].map((event) => ({ ...event, type: "alias" as const })),
+    ].sort((a, b) => a.index - b.index);
+    for (const event of events) {
+      const [name, first, second] = event.groups;
+      const colorName = (name ?? "").trim();
+      const hex =
+        event.type === "define"
+          ? colorFromModel(first ?? "", second ?? "")
+          : resolveColorExpression(first ?? "", (candidate) => palette.get(candidate));
+      if (hex) palette.set(colorName, hex);
+      else palette.delete(colorName);
+    }
+  }
+  return palette;
+}
+
+/** Color source inserted at a direct template reference in a preamble. */
+export interface PreviewTemplateColorSource {
+  text: string;
+  /** Offset within the preamble-extra source. */
+  index: number;
+}
+
+/**
+ * Split a preamble around direct template loads, preserving TeX's color-definition
+ * order. Templates are not recursively expanded.
+ */
+export function orderedPreviewColorSources(
+  preamble: string,
+  templates: readonly PreviewTemplateColorSource[],
+): string[] {
+  const sources: string[] = [];
+  let cursor = 0;
+  for (const template of [...templates].sort((a, b) => a.index - b.index)) {
+    const index = Math.max(cursor, Math.min(template.index, preamble.length));
+    sources.push(preamble.slice(cursor, index), template.text);
+    cursor = index;
+  }
+  sources.push(preamble.slice(cursor));
+  return sources;
+}
+
 /**
  * 標準の Beamer / xcolor / fontspec 記法からプレビュー用スタイルを抽出する(近似)。
- * 解釈するもの: \definecolor(HTML/RGB/rgb/gray)・\colorlet、\setbeamercolor の
- * structure / alerted text / example text / normal text / background canvas、
+ * 解釈するもの: \definecolor(HTML/RGB/rgb/gray)・\colorlet、xcolor の混色式(`blue!75!black` 等)、
+ * \setbeamercolor の structure / alerted text / example text / normal text / background canvas と
+ * block title / block body(alerted / example 含む)、\setbeamertemplate{blocks}[rounded] と
+ * \useinnertheme{rounded}、
  * \setsansfont / \setmainfont / \setmonofont、\logo{\includegraphics...} と
  * \pgfdeclareimage + \pgfuseimage、\usebackgroundtemplate / \setbeamertemplate{background canvas}。
  * ツールの語彙(\deckcolor 等)が書かれていればそれも読む。それ以外は PDF 専用。
  */
-export function extractPreviewStyle(
+function extractPreviewStyleWithPalette(
   source: string,
-  imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
+  imageSpans: Partial<Record<"logo" | "background", SourceSpan>> | undefined,
+  palette: Map<string, string>,
 ): PreviewStyle {
+  const resolveColor = (expression: string): string | null =>
+    resolveColorExpression(expression, (name) => palette.get(name));
   const text = blankComments(source);
+  const groupsOf = (command: string, count: number) => commandGroups(text, command, count, source);
   const style: PreviewStyle = { colors: {}, fonts: {} };
 
-  // 色名 → RRGGBB
-  const palette = new Map<string, string>(Object.entries(XCOLOR_BASE));
-  for (const { groups } of commandGroups(text, "definecolor", 3)) {
-    const [name, model, spec] = groups as [string, string, string];
-    const hex = colorFromModel(model, spec);
-    if (hex) palette.set(name.trim(), hex);
-  }
-  for (const { groups } of commandGroups(text, "colorlet", 2)) {
-    const [name, other] = groups as [string, string];
-    const hex = palette.get(other.trim());
-    if (hex) palette.set(name.trim(), hex);
-  }
-  const resolveColor = (expression: string): string | null => {
-    const name = expression.trim();
-    if (/^[0-9A-Fa-f]{6}$/.test(name)) return name.toUpperCase();
-    return palette.get(name) ?? null;
-  };
-
-  for (const { groups } of commandGroups(text, "setbeamercolor", 2)) {
+  for (const { groups } of groupsOf("setbeamercolor", 2)) {
     const [key, spec] = groups as [string, string];
     const roles = BEAMER_COLOR_ROLES[key.trim()];
     if (!roles) continue;
@@ -481,19 +633,60 @@ export function extractPreviewStyle(
     }
   }
 
+  // ブロックの配色(継承は PreviewBlockStyle の説明どおりプレビュー側で解く)
+  const blocks: PreviewBlockStyle = { colors: {} };
+  for (const { groups, starred } of groupsOf("setbeamercolor", 2)) {
+    const [key, spec] = groups as [string, string];
+    const target = BEAMER_BLOCK_COLORS[key.trim().replace(/\s+/g, " ")];
+    if (!target) continue;
+    const colors = blocks.colors[target.kind] ?? {};
+    const fgSlot = `${target.part}Fg` as const;
+    const bgSlot = `${target.part}Bg` as const;
+    if (starred) {
+      colors[fgSlot] = null;
+      colors[bgSlot] = null;
+      if (target.part === "title") colors.titleParentCleared = true;
+    }
+    for (const part of spec.split(",")) {
+      const [name, value] = part.split("=").map((s) => s.trim());
+      if (value === undefined) continue;
+      if (name === "bg") {
+        colors[bgSlot] = value === "" ? null : (resolveColor(value) ?? false);
+      } else if (name === "fg") {
+        colors[fgSlot] = value === "" ? null : (resolveColor(value) ?? false);
+      }
+    }
+    if (Object.keys(colors).length > 0) blocks.colors[target.kind] = colors;
+  }
+  // ブロックの形(\setbeamertemplate{blocks}[...] と \useinnertheme{rounded} を記述順に。後が勝つ)
+  const shapePattern =
+    /\\(?:setbeamertemplate\*?\s*\{\s*blocks\s*\}((?:\s*\[[^\]]*\])+)|useinnertheme\s*(?:\[([^\]]*)\])?\s*\{\s*rounded\s*\})/g;
+  for (const match of text.matchAll(shapePattern)) {
+    if (match[1] === undefined) {
+      blocks.shape = { rounded: true, shadow: shadowOption(match[2]) };
+      continue;
+    }
+    const [template, options] = [...match[1].matchAll(/\[([^\]]*)\]/g)].map((m) =>
+      (m[1] as string).trim(),
+    );
+    if (template === "rounded") blocks.shape = { rounded: true, shadow: shadowOption(options) };
+    else if (template === "default") blocks.shape = { rounded: false, shadow: false };
+  }
+  if (Object.keys(blocks.colors).length > 0 || blocks.shape) style.blocks = blocks;
+
   // フォント(名前参照)
   for (const command of ["setsansfont", "setmainfont"]) {
-    for (const { groups } of commandGroups(text, command, 1)) {
+    for (const { groups } of groupsOf(command, 1)) {
       style.fonts.main = (groups[0] as string).trim();
     }
   }
-  for (const { groups } of commandGroups(text, "setmonofont", 1)) {
+  for (const { groups } of groupsOf("setmonofont", 1)) {
     style.fonts.mono = (groups[0] as string).trim();
   }
 
   // 画像の名前参照(\pgfdeclareimage[opts]{name}{path} → \pgfuseimage{name})
   const declaredImages = new Map<string, { path: string; width: LengthSpec | null }>();
-  for (const { options, groups } of commandGroups(text, "pgfdeclareimage", 2)) {
+  for (const { options, groups } of groupsOf("pgfdeclareimage", 2)) {
     const [name, path] = groups as [string, string];
     declaredImages.set(name.trim(), { path: path.trim(), width: widthOption(options) });
   }
@@ -508,7 +701,7 @@ export function extractPreviewStyle(
   };
 
   // ロゴ(既定テーマは右下に置く)
-  for (const { index, end, groups } of commandGroups(text, "logo", 1)) {
+  for (const { index, end, groups } of groupsOf("logo", 1)) {
     const image = imageIn(groups[0] as string);
     if (image) {
       style.logo = { path: image.path, placement: { kind: "corner", width: image.width } };
@@ -518,11 +711,11 @@ export function extractPreviewStyle(
 
   // 背景画像。TeX では後の指定が勝つので、コマンドの種類をまたいでソース順に並べて最後を採る。
   const backgrounds: { index: number; end: number; path: string }[] = [];
-  for (const { index, end, groups } of commandGroups(text, "usebackgroundtemplate", 1)) {
+  for (const { index, end, groups } of groupsOf("usebackgroundtemplate", 1)) {
     const image = imageIn(groups[0] as string);
     if (image) backgrounds.push({ index, end, path: image.path });
   }
-  for (const { index, end, groups } of commandGroups(text, "setbeamertemplate", 2)) {
+  for (const { index, end, groups } of groupsOf("setbeamertemplate", 2)) {
     const [key, body] = groups as [string, string];
     const name = key.trim();
     if (name !== "background canvas" && name !== "background") continue;
@@ -530,7 +723,7 @@ export function extractPreviewStyle(
     if (image) backgrounds.push({ index, end, path: image.path });
   }
   // \addtobeamertemplate{background}{前}{後}: 前後どちらかに画像があれば背景とみなす(後を優先)。
-  for (const { index, end, groups } of commandGroups(text, "addtobeamertemplate", 3)) {
+  for (const { index, end, groups } of groupsOf("addtobeamertemplate", 3)) {
     const [key, pre, post] = groups as [string, string, string];
     const name = key.trim();
     if (name !== "background canvas" && name !== "background") continue;
@@ -546,20 +739,20 @@ export function extractPreviewStyle(
   }
 
   // ツールの語彙が .sty に書かれている場合(theme-design.md §2)
-  for (const { groups } of commandGroups(text, "deckcolor", 2)) {
+  for (const { groups } of groupsOf("deckcolor", 2)) {
     const [role, hex] = groups as [string, string];
     const value = resolveColor(hex);
     if (value && role.trim() in BEAMER_COLOR_ROLES_BY_ROLE) {
       style.colors[role.trim() as StyleColorRole] = value;
     }
   }
-  for (const { groups } of commandGroups(text, "deckfont", 2)) {
+  for (const { groups } of groupsOf("deckfont", 2)) {
     const [slot, family] = groups as [string, string];
     if (slot.trim() === "main" || slot.trim() === "mono") {
       style.fonts[slot.trim() as "main" | "mono"] = family.trim();
     }
   }
-  for (const { index, end, options, groups } of commandGroups(text, "decklogo", 1)) {
+  for (const { index, end, options, groups } of groupsOf("decklogo", 1)) {
     const position = { x: 0, y: 0, width: 0.1 };
     for (const part of (options ?? "").split(",")) {
       const [k, v] = part.split("=").map((s) => s.trim());
@@ -574,19 +767,38 @@ export function extractPreviewStyle(
     };
     if (imageSpans) imageSpans.logo = { start: index, end };
   }
-  for (const { index, end, options, groups } of commandGroups(text, "deckbackground", 1)) {
+  for (const { index, end, options, groups } of groupsOf("deckbackground", 1)) {
     // [title](表紙だけの背景)は土台スタイルでは扱わない(全スライドの背景だけを持つ)。
     if ((options ?? "").trim() === "") {
       style.background = { path: (groups[0] as string).trim() };
       if (imageSpans) imageSpans.background = { start: index, end };
     }
   }
-  for (const { groups } of commandGroups(text, "deckfooter", 1)) {
+  for (const { groups } of groupsOf("deckfooter", 1)) {
     style.footer = (groups[0] as string).trim();
   }
   const searchPaths = graphicsPathsOf(source);
   if (searchPaths.length > 0) style.imageSearchPaths = searchPaths;
   return style;
+}
+
+/** Make an extractor for one document's templates and preamble. */
+export function createPreviewStyleExtractor(
+  colorSources: readonly string[],
+): (
+  source: string,
+  imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
+) => PreviewStyle {
+  const palette = previewColorPalette(colorSources);
+  return (source, imageSpans) => extractPreviewStyleWithPalette(source, imageSpans, palette);
+}
+
+/** Extract a source using a fresh document-local palette. */
+export function extractPreviewStyle(
+  source: string,
+  imageSpans?: Partial<Record<"logo" | "background", SourceSpan>>,
+): PreviewStyle {
+  return createPreviewStyleExtractor([source])(source, imageSpans);
 }
 
 const BEAMER_COLOR_ROLES_BY_ROLE: Record<StyleColorRole, true> = {
@@ -613,6 +825,15 @@ export function mergePreviewStyles(...styles: PreviewStyle[]): PreviewStyle {
       ];
     }
     if (style.footer !== undefined) merged.footer = style.footer;
+    if (style.blocks) {
+      const blocks: PreviewBlockStyle = merged.blocks ?? { colors: {} };
+      merged.blocks = blocks;
+      for (const [kind, colors] of Object.entries(style.blocks.colors)) {
+        const key = kind as PreviewBlockKind;
+        blocks.colors[key] = { ...blocks.colors[key], ...colors };
+      }
+      if (style.blocks.shape) blocks.shape = style.blocks.shape;
+    }
   }
   return merged;
 }
@@ -622,7 +843,7 @@ export function templateImagePaths(source: string): string[] {
   const text = blankComments(source);
   const paths = new Set<string>();
   for (const image of includeGraphics(text)) paths.add(expandMacroPath(image.path, text));
-  for (const { groups } of commandGroups(text, "pgfdeclareimage", 2)) {
+  for (const { groups } of commandGroups(text, "pgfdeclareimage", 2, source)) {
     paths.add(expandMacroPath((groups[1] as string).trim(), text));
   }
   return [...paths];

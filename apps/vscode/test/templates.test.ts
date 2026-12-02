@@ -1,5 +1,7 @@
 import { parseDeck } from "@beamer-editor/core";
+import { editingPreviewOptions } from "@beamer-editor/html-export";
 import { describe, expect, it } from "vitest";
+import { renderDocument } from "../src/document-controller";
 import {
   baseStyleOf,
   imageExists,
@@ -133,6 +135,120 @@ describe("baseStyleOf", () => {
   it("テンプレートが無くても preamble-extra の標準記法だけで土台を作る", () => {
     const doc = parseDeck(deckWithExtra("\\setbeamercolor{alerted text}{fg=red}"));
     expect(baseStyleOf(doc, fakeFs({})).colors).toEqual({ alert: "FF0000" });
+  });
+
+  it("ブロックの配色と形もテンプレート → preamble-extra の順に重ねる", () => {
+    const doc = parseDeck(
+      deckWithExtra(
+        "\\usetheme{corporate}\n\\setbeamercolor{block title}{bg=red!75!black}\n\\setbeamertemplate{blocks}[default]",
+      ),
+    );
+    const fs = fakeFs({
+      "templates/corporate/beamerthemecorporate.sty":
+        "\\useinnertheme[shadow]{rounded}\n\\setbeamercolor{block title}{bg=blue,fg=white}",
+    });
+    expect(baseStyleOf(doc, fs).blocks).toEqual({
+      colors: { normal: { titleBg: "BF0000", titleFg: "FFFFFF" } },
+      shape: { rounded: false, shadow: false },
+    });
+  });
+
+  it("テンプレートで定義した色名を preamble-extra のブロック混色で使う", () => {
+    const source = deckWithExtra(
+      "\\usetheme{corporate}\n\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}",
+    ).replace("\\begin{frame}{T}x", "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}");
+    const fs = fakeFs({
+      "beamerthemecorporate.sty": "\\definecolor{corpblue}{HTML}{123456}",
+    });
+    const { deck } = renderDocument(source, 1, (doc) => editingPreviewOptions(doc, fs));
+    expect(deck.css).toContain("--deck-block-title-fg: #FFFFFF;");
+    expect(deck.css).toContain("--deck-block-title-bg: #0E2741;");
+    expect(deck.frames[0]?.html).toContain('class="beamer-block block-title-filled"');
+  });
+
+  it("テーマ読込の前の色定義とテーマ内 alias の時点値を描画に使う", () => {
+    const source = deckWithExtra(`\\definecolor{brand}{HTML}{0000FF}
+\\usetheme{corporate}
+\\definecolor{brand}{HTML}{FFFF00}
+\\setbeamercolor{block title}{bg=snapshot}`).replace(
+      "\\begin{frame}{T}x",
+      "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}",
+    );
+    const fs = fakeFs({
+      "beamerthemecorporate.sty": "\\colorlet{snapshot}{brand}",
+    });
+    const { deck } = renderDocument(source, 1, (doc) => editingPreviewOptions(doc, fs));
+    expect(deck.css).toContain("--deck-block-title-bg: #0000FF;");
+    expect(deck.frames[0]?.html).toContain('class="beamer-block block-title-filled"');
+  });
+
+  it.each([
+    {
+      name: "テーマのブロック背景を preamble-extra で再定義した色名で描く",
+      theme: "\\definecolor{band}{HTML}{0000FF}\\setbeamercolor{block title}{fg=blue,bg=band}",
+      extra: "\\definecolor{band}{HTML}{FFFF00}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
+    {
+      name: "テーマの colorlet より後の definecolor を使う",
+      theme: "\\colorlet{band}{blue}\\definecolor{band}{HTML}{FFFF00}",
+      extra: "\\setbeamercolor{block title}{fg=blue,bg=band}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
+    {
+      name: "未対応の背景色のあとに文字色を指定",
+      theme: "\\definecolor{darkbrand}{cmyk}{1,1,0,0.4}\\setbeamercolor{block title}{bg=darkbrand}",
+      extra: "\\setbeamercolor{block title}{fg=white}",
+      fg: undefined,
+      bg: undefined,
+    },
+    {
+      name: "解釈不能な文字色は黄色の帯で黒に近似する",
+      theme: `\\definecolor{brandtext}{HTML}{000000}
+\\setbeamercolor{block title}{fg=yellow}
+\\setbeamercolor{block title}{fg=brandtext,bg=yellow}`,
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,1}",
+      fg: "#000000",
+      bg: "#FFFF00",
+    },
+    {
+      name: "テーマの未対応文字色は濃い青の帯で白に近似する",
+      theme: "\\definecolor{band}{HTML}{3333B3}\\setbeamercolor{block title}{fg=white,bg=band}",
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,0}\\setbeamercolor{block title}{fg=brandtext}",
+      fg: "#FFFFFF",
+      bg: "#3333B3",
+    },
+    {
+      name: "空白を挟んだ * 付きで先行する文字色を解除",
+      theme: "\\setbeamercolor{block title}{fg=white,bg=blue}",
+      extra: "\\setbeamercolor *{block title}{bg=yellow}",
+      fg: "var(--deck-text, #000)",
+      bg: "#FFFF00",
+    },
+    {
+      name: "空の bg で背景色だけを解除",
+      theme: "\\setbeamercolor{block title}{fg=red,bg=blue}",
+      extra: "\\setbeamercolor{block title}{bg=}",
+      fg: "#FF0000",
+      bg: undefined,
+    },
+  ])("ブロックの表示に反映する ($name)", ({ theme, extra, fg, bg }) => {
+    const fs = fakeFs({ "beamerthemecorporate.sty": theme });
+    for (const source of [`\\usetheme{corporate}\n${extra}`, `${theme}\n${extra}`]) {
+      const text = deckWithExtra(source).replace(
+        "\\begin{frame}{T}x",
+        "\\begin{frame}{T}\\begin{block}{見出し}本文\\end{block}",
+      );
+      const { deck } = renderDocument(text, 1, (doc) => editingPreviewOptions(doc, fs));
+      expect(deck.css.match(/--deck-block-title-fg: ([^;]+);/)?.[1]).toBe(fg);
+      expect(deck.css.match(/--deck-block-title-bg: ([^;]+);/)?.[1]).toBe(bg);
+      expect(deck.frames[0]?.html).toContain(
+        bg ? 'class="beamer-block block-title-filled"' : 'class="beamer-block"',
+      );
+      expect(deck.frames[0]?.html).toContain("見出し");
+    }
   });
 });
 

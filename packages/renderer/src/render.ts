@@ -22,6 +22,8 @@ import type {
   LintOptions,
   ListItemNode,
   ParagraphNode,
+  PreviewBlockKind,
+  PreviewBlockStyle,
   PreviewLogo,
   PreviewStyle,
   RawFrameNode,
@@ -517,6 +519,78 @@ function fontStack(slot: "main" | "mono", family: string): string {
 const sanitizeFontFamily = (family: string): string =>
   family.replaceAll('"', "").replaceAll("\\", "").replaceAll("\r", "").replaceAll("\n", "");
 
+/** ブロックの CSS 変数名の接頭辞(`--deck-block-title-bg` / `--deck-block-alerted-title-bg` 等)。 */
+const BLOCK_VAR_PREFIX: Record<PreviewBlockKind, string> = {
+  normal: "--deck-block-",
+  alerted: "--deck-block-alerted-",
+  example: "--deck-block-example-",
+};
+
+function relativeLuminance(hex: string): number {
+  const channel = (index: number) => {
+    const srgb = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
+/** 背景とのコントラスト比が高い黒または白を返す。 */
+function contrastForeground(background: string): "000000" | "FFFFFF" {
+  const luminance = relativeLuminance(background);
+  const black = (luminance + 0.05) / 0.05;
+  const white = 1.05 / (luminance + 0.05);
+  return black >= white ? "000000" : "FFFFFF";
+}
+
+/** 解釈不能な bg は fg を隠し、解釈不能な fg は既知の bg と対比する色へ近似する。 */
+function blockForeground(
+  foreground: string | null | false | undefined,
+  background: string | null | false | undefined,
+  fallback?: string,
+): string | undefined {
+  if (background === false) return fallback;
+  if (foreground === false && typeof background === "string")
+    return `#${contrastForeground(background)}`;
+  if (typeof foreground === "string") return `#${foreground}`;
+  return fallback;
+}
+
+function blockColorVars(blocks: PreviewBlockStyle | undefined): string[] {
+  const vars: string[] = [];
+  for (const kind of ["normal", "alerted", "example"] as const) {
+    const colors = blocks?.colors[kind];
+    if (!colors) continue;
+    const prefix = BLOCK_VAR_PREFIX[kind];
+    const titleForeground = blockForeground(
+      colors.titleFg,
+      colors.titleBg,
+      colors.titleParentCleared ? "var(--deck-text, #000)" : undefined,
+    );
+    if (titleForeground) vars.push(`${prefix}title-fg: ${titleForeground};`);
+    if (colors.titleBg) vars.push(`${prefix}title-bg: #${colors.titleBg};`);
+    const bodyForeground = blockForeground(colors.bodyFg, colors.bodyBg);
+    if (bodyForeground) vars.push(`${prefix}body-fg: ${bodyForeground};`);
+    if (colors.bodyBg) vars.push(`${prefix}body-bg: #${colors.bodyBg};`);
+  }
+  return vars;
+}
+
+/**
+ * ブロックの見た目のクラス(帯・箱・角丸・影)。指定が無ければ空文字で、マークアップは従来どおり。
+ * 帯・箱は bg が書かれた部位だけに付け、角丸・影は帯か箱があるときだけ付ける。
+ */
+function blockShapeClasses(blocks: PreviewBlockStyle | undefined, kind: PreviewBlockKind): string {
+  const colors = blocks?.colors[kind];
+  const classes: string[] = [];
+  if (colors?.titleBg) classes.push("block-title-filled");
+  if (colors?.bodyBg) classes.push("block-body-filled");
+  if (classes.length > 0 && blocks?.shape?.rounded) {
+    classes.push("block-rounded");
+    if (blocks.shape.shadow) classes.push("block-shadow");
+  }
+  return classes.map((name) => ` ${name}`).join("");
+}
+
 /**
  * 土台スタイル(テンプレート / preamble-extra 由来)と `%% style` 領域から CSS 変数ブロックを
  * 生成する。`%% style` が土台を上書きする。エントリが無ければ空文字。
@@ -533,6 +607,7 @@ export function styleCssOf(doc: DeckDocument, baseStyle?: PreviewStyle): string 
   const vars: string[] = [];
   for (const [role, hex] of colors) vars.push(`--deck-${role}: #${hex};`);
   for (const [slot, family] of fonts) vars.push(`--deck-font-${slot}: ${fontStack(slot, family)};`);
+  vars.push(...blockColorVars(baseStyle?.blocks));
   return vars.length > 0 ? `.slide {\n  ${vars.join("\n  ")}\n}` : "";
 }
 
@@ -551,6 +626,8 @@ class FrameRenderer {
     footerHtml: null,
   };
   private canvasElements: RenderedCanvasElement[] = [];
+  /** 土台スタイルのブロックの配色と形(preamble-extra の \setbeamercolor{block title} 等)。 */
+  private readonly blockStyle: PreviewBlockStyle | undefined;
   /** 描画中フレームの各フロー要素が「自由配置にする」候補になれるか(core と同じ判定)。 */
   private detachStatuses: Map<BlockNode, DetachStatus> = new Map();
 
@@ -568,6 +645,7 @@ class FrameRenderer {
     private readonly onDecoration?: RenderOptions["onDecoration"],
   ) {
     this.fragmentPreamble = fragmentPreambleOf(doc);
+    this.blockStyle = baseStyle?.blocks;
     // 土台(テンプレート / preamble-extra)を先に置き、%% style 領域で上書きする。
     const { logo, background, titleBackground } = styleImageOverrides(doc);
     if (logo) {
@@ -826,12 +904,18 @@ class FrameRenderer {
         return `<div class="columns${block.topAligned ? " top" : ""}"${this.flowBlockAttrs(block)}>${cols}</div>`;
       }
       case "blockEnv": {
-        const kindClass =
+        const kind: PreviewBlockKind =
           block.kind === "alertblock"
-            ? "beamer-block alert"
+            ? "alerted"
             : block.kind === "exampleblock"
+              ? "example"
+              : "normal";
+        const kindClass =
+          (kind === "alerted"
+            ? "beamer-block alert"
+            : kind === "example"
               ? "beamer-block example"
-              : "beamer-block";
+              : "beamer-block") + blockShapeClasses(this.blockStyle, kind);
         return (
           `<div class="${kindClass}"${this.flowBlockAttrs(block)}${this.overlayAttrs(block.overlay)}>` +
           `<div class="block-title">${this.renderInlines(block.title)}</div>` +

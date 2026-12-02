@@ -288,9 +288,10 @@ describe("exportHtml", () => {
 %% preamble-extra:begin
 \\usepackage{templates/corp/beamerthemecorp}
 \\setbeamercolor{alerted text}{fg=red}
+\\setbeamercolor{block title}{fg=white,bg=corpblue!75!black}
 %% preamble-extra:end
 \\begin{document}
-\\begin{frame}{Styled}x\\end{frame}
+\\begin{frame}{Styled}\\begin{block}{Title}x\\end{block}\\end{frame}
 \\end{document}`);
     await mkdir(join(dir, "templates", "corp", "assets"), { recursive: true });
     await writeFile(
@@ -307,9 +308,62 @@ describe("exportHtml", () => {
     const html = await readFile(result.indexPath, "utf8");
     expect(css).toContain("123456");
     expect(css).toContain("FF0000");
+    expect(css).toContain("--deck-block-title-fg: #FFFFFF;");
+    expect(css).toContain("--deck-block-title-bg: #0E2741;");
+    expect(html).toContain("beamer-block block-title-filled");
     expect(html).not.toContain("templates/corp/assets/");
     expect(await readdir(join(result.outputPath, "assets"))).toHaveLength(2);
     expect(result.placeholders).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "preamble-extra redefines a theme color used by the theme block",
+      theme: "\\definecolor{band}{HTML}{0000FF}\\setbeamercolor{block title}{fg=blue,bg=band}",
+      extra: "\\definecolor{band}{HTML}{FFFF00}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
+    {
+      name: "a later definecolor wins over an earlier colorlet in the theme",
+      theme: "\\colorlet{band}{blue}\\definecolor{band}{HTML}{FFFF00}",
+      extra: "\\setbeamercolor{block title}{fg=blue,bg=band}",
+      fg: "#0000FF",
+      bg: "#FFFF00",
+    },
+    {
+      name: "an unresolved block foreground uses black for a yellow band",
+      theme: `\\definecolor{brandtext}{HTML}{000000}
+\\setbeamercolor{block title}{fg=yellow}
+\\setbeamercolor{block title}{fg=brandtext,bg=yellow}`,
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,1}",
+      fg: "#000000",
+      bg: "#FFFF00",
+    },
+    {
+      name: "an unresolved block foreground uses white for a dark blue theme band",
+      theme: "\\definecolor{band}{HTML}{3333B3}\\setbeamercolor{block title}{fg=white,bg=band}",
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,0}\\setbeamercolor{block title}{fg=brandtext}",
+      fg: "#FFFFFF",
+      bg: "#3333B3",
+    },
+  ])("$name", async ({ theme, extra, fg, bg }) => {
+    const { dir, input } = await fixture(`\\documentclass{beamer}
+%% preamble-extra:begin
+\\usetheme{corporate}
+${extra}
+%% preamble-extra:end
+\\begin{document}
+\\begin{frame}{Styled}\\begin{block}{Title}x\\end{block}\\end{frame}
+\\end{document}`);
+    await writeFile(join(dir, "beamerthemecorporate.sty"), theme);
+
+    const result = await exportHtml({ inputPath: input });
+    const css = await readFile(join(result.outputPath, "deck.css"), "utf8");
+    const html = await readFile(result.indexPath, "utf8");
+    expect(css.match(/--deck-block-title-fg: ([^;]+);/)?.[1]).toBe(fg);
+    expect(css).toContain(`--deck-block-title-bg: ${bg};`);
+    expect(html).toContain("beamer-block block-title-filled");
   });
 
   it("lists template PDF logos and backgrounds that HTML cannot show", async () => {
