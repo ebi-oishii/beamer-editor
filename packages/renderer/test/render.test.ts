@@ -820,6 +820,59 @@ describe("renderDeck: ブロックの配色と形(土台スタイルの blocks)"
       '<div class="beamer-block example"',
     ]);
   });
+
+  it("解釈不能な fg は同じ部位の背景とのコントラストが高い黒または白で近似する", () => {
+    const deck = renderDeck(doc, undefined, {
+      baseStyle: {
+        colors: {},
+        fonts: {},
+        blocks: {
+          colors: {
+            normal: { titleFg: false, titleBg: "3333B3", bodyFg: false, bodyBg: "FFFF00" },
+            alerted: { titleFg: false, titleBg: "FFFF00" },
+            example: { bodyFg: false, bodyBg: "3333B3" },
+          },
+        },
+      },
+    });
+    expect(deck.css).toContain("--deck-block-title-fg: #FFFFFF;");
+    expect(deck.css).toContain("--deck-block-body-fg: #000000;");
+    expect(deck.css).toContain("--deck-block-alerted-title-fg: #000000;");
+    expect(deck.css).toContain("--deck-block-example-body-fg: #FFFFFF;");
+  });
+
+  it("解釈不能・空・未指定の fg は背景がなければ既定色を保ち、未対応 bg は fg を隠す", () => {
+    const deck = renderDeck(doc, undefined, {
+      baseStyle: {
+        colors: {},
+        fonts: {},
+        blocks: {
+          colors: {
+            normal: { titleFg: false, bodyFg: null, bodyBg: "FFFF00" },
+            alerted: { titleFg: false, titleBg: null },
+            example: { titleFg: "FFFFFF", titleBg: false },
+          },
+        },
+      },
+    });
+    expect(deck.css).not.toContain("--deck-block-title-fg");
+    expect(deck.css).not.toContain("--deck-block-body-fg");
+    expect(deck.css).not.toContain("--deck-block-alerted-title-fg");
+    expect(deck.css).not.toContain("--deck-block-example-title-fg");
+  });
+
+  it("* 付き title は未対応 bg でも通常本文色への親フォールバックを保つ", () => {
+    const deck = renderDeck(doc, undefined, {
+      baseStyle: {
+        colors: {},
+        fonts: {},
+        blocks: {
+          colors: { normal: { titleFg: false, titleBg: false, titleParentCleared: true } },
+        },
+      },
+    });
+    expect(deck.css).toContain("--deck-block-title-fg: var(--deck-text, #000);");
+  });
 });
 
 describe("renderDeck: styled.slide.tex(スタイル語彙)", () => {

@@ -322,22 +322,32 @@ describe("exportHtml", () => {
       theme: "\\definecolor{band}{HTML}{0000FF}\\setbeamercolor{block title}{fg=blue,bg=band}",
       extra: "\\definecolor{band}{HTML}{FFFF00}",
       fg: "#0000FF",
+      bg: "#FFFF00",
     },
     {
       name: "a later definecolor wins over an earlier colorlet in the theme",
       theme: "\\colorlet{band}{blue}\\definecolor{band}{HTML}{FFFF00}",
       extra: "\\setbeamercolor{block title}{fg=blue,bg=band}",
       fg: "#0000FF",
+      bg: "#FFFF00",
     },
     {
-      name: "an unresolved block foreground clears the earlier foreground and keeps the band",
+      name: "an unresolved block foreground uses black for a yellow band",
       theme: `\\definecolor{brandtext}{HTML}{000000}
 \\setbeamercolor{block title}{fg=yellow}
 \\setbeamercolor{block title}{fg=brandtext,bg=yellow}`,
       extra: "\\definecolor{brandtext}{cmyk}{0,0,0,1}",
-      fg: undefined,
+      fg: "#000000",
+      bg: "#FFFF00",
     },
-  ])("$name", async ({ theme, extra, fg }) => {
+    {
+      name: "an unresolved block foreground uses white for a dark blue theme band",
+      theme: "\\definecolor{band}{HTML}{3333B3}\\setbeamercolor{block title}{fg=white,bg=band}",
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,0}\\setbeamercolor{block title}{fg=brandtext}",
+      fg: "#FFFFFF",
+      bg: "#3333B3",
+    },
+  ])("$name", async ({ theme, extra, fg, bg }) => {
     const { dir, input } = await fixture(`\\documentclass{beamer}
 %% preamble-extra:begin
 \\usetheme{corporate}
@@ -352,7 +362,7 @@ ${extra}
     const css = await readFile(join(result.outputPath, "deck.css"), "utf8");
     const html = await readFile(result.indexPath, "utf8");
     expect(css.match(/--deck-block-title-fg: ([^;]+);/)?.[1]).toBe(fg);
-    expect(css).toContain("--deck-block-title-bg: #FFFF00;");
+    expect(css).toContain(`--deck-block-title-bg: ${bg};`);
     expect(html).toContain("beamer-block block-title-filled");
   });
 

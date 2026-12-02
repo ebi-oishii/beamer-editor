@@ -526,22 +526,50 @@ const BLOCK_VAR_PREFIX: Record<PreviewBlockKind, string> = {
   example: "--deck-block-example-",
 };
 
-/** 解釈不能な背景では同じ部位の fg も隠し、プレビューの既定色を使う。 */
+function relativeLuminance(hex: string): number {
+  const channel = (index: number) => {
+    const srgb = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
+/** 背景とのコントラスト比が高い黒または白を返す。 */
+function contrastForeground(background: string): "000000" | "FFFFFF" {
+  const luminance = relativeLuminance(background);
+  const black = (luminance + 0.05) / 0.05;
+  const white = 1.05 / (luminance + 0.05);
+  return black >= white ? "000000" : "FFFFFF";
+}
+
+/** 解釈不能な bg は fg を隠し、解釈不能な fg は既知の bg と対比する色へ近似する。 */
+function blockForeground(
+  foreground: string | null | false | undefined,
+  background: string | null | false | undefined,
+  fallback?: string,
+): string | undefined {
+  if (background === false) return fallback;
+  if (foreground === false && typeof background === "string")
+    return `#${contrastForeground(background)}`;
+  if (typeof foreground === "string") return `#${foreground}`;
+  return fallback;
+}
+
 function blockColorVars(blocks: PreviewBlockStyle | undefined): string[] {
   const vars: string[] = [];
   for (const kind of ["normal", "alerted", "example"] as const) {
     const colors = blocks?.colors[kind];
     if (!colors) continue;
     const prefix = BLOCK_VAR_PREFIX[kind];
-    if (colors.titleBg !== false && colors.titleFg) {
-      vars.push(`${prefix}title-fg: #${colors.titleFg};`);
-    } else if (colors.titleParentCleared) {
-      vars.push(`${prefix}title-fg: var(--deck-text, #000);`);
-    }
+    const titleForeground = blockForeground(
+      colors.titleFg,
+      colors.titleBg,
+      colors.titleParentCleared ? "var(--deck-text, #000)" : undefined,
+    );
+    if (titleForeground) vars.push(`${prefix}title-fg: ${titleForeground};`);
     if (colors.titleBg) vars.push(`${prefix}title-bg: #${colors.titleBg};`);
-    if (colors.bodyBg !== false && colors.bodyFg) {
-      vars.push(`${prefix}body-fg: #${colors.bodyFg};`);
-    }
+    const bodyForeground = blockForeground(colors.bodyFg, colors.bodyBg);
+    if (bodyForeground) vars.push(`${prefix}body-fg: ${bodyForeground};`);
     if (colors.bodyBg) vars.push(`${prefix}body-bg: #${colors.bodyBg};`);
   }
   return vars;

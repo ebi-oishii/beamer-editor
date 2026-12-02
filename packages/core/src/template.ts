@@ -214,14 +214,14 @@ export interface PreviewStyle {
 export type PreviewBlockKind = "normal" | "alerted" | "example";
 
 /**
- * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は色の解除、false は解釈不能な bg。
- * 解釈不能な fg も解除として扱い、先行する文字色を既定の文字色に戻す。
+ * ブロック 1 種類ぶんの配色。文字列は RRGGBB、null は色の解除、false は解釈不能な色。
+ * 解釈不能な fg は明示的な指定として保持し、描画側が同じ部位の背景色とのコントラストを選ぶ。
  * 解釈不能な bg に対応する fg は保持し、その bg が有効な間は描画側で隠す。
  */
 export interface PreviewBlockColors {
-  titleFg?: string | null;
+  titleFg?: string | null | false;
   titleBg?: string | null | false;
-  bodyFg?: string | null;
+  bodyFg?: string | null | false;
   bodyBg?: string | null | false;
   /** \setbeamercolor* で title の既定の親を解除した。 */
   titleParentCleared?: true;
@@ -653,7 +653,7 @@ function extractPreviewStyleWithPalette(
       if (name === "bg") {
         colors[bgSlot] = value === "" ? null : (resolveColor(value) ?? false);
       } else if (name === "fg") {
-        colors[fgSlot] = value === "" ? null : resolveColor(value);
+        colors[fgSlot] = value === "" ? null : (resolveColor(value) ?? false);
       }
     }
     if (Object.keys(colors).length > 0) blocks.colors[target.kind] = colors;

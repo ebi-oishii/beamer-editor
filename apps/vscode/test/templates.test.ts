@@ -205,13 +205,20 @@ describe("baseStyleOf", () => {
       bg: undefined,
     },
     {
-      name: "解釈不能になった文字色を既定色へ戻す",
+      name: "解釈不能な文字色は黄色の帯で黒に近似する",
       theme: `\\definecolor{brandtext}{HTML}{000000}
 \\setbeamercolor{block title}{fg=yellow}
 \\setbeamercolor{block title}{fg=brandtext,bg=yellow}`,
       extra: "\\definecolor{brandtext}{cmyk}{0,0,0,1}",
-      fg: undefined,
+      fg: "#000000",
       bg: "#FFFF00",
+    },
+    {
+      name: "テーマの未対応文字色は濃い青の帯で白に近似する",
+      theme: "\\definecolor{band}{HTML}{3333B3}\\setbeamercolor{block title}{fg=white,bg=band}",
+      extra: "\\definecolor{brandtext}{cmyk}{0,0,0,0}\\setbeamercolor{block title}{fg=brandtext}",
+      fg: "#FFFFFF",
+      bg: "#3333B3",
     },
     {
       name: "空白を挟んだ * 付きで先行する文字色を解除",
