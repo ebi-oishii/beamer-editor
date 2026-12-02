@@ -17,7 +17,18 @@
  * | 3 | 操作失敗 (E_USAGE / E_IO / E_INTERNAL / 取得不能な font など) |
  */
 
-import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -35,6 +46,7 @@ import {
   type PdfExportResult,
 } from "@beamer-editor/compiler";
 import {
+  blankComments,
   formatDeck,
   frameLabel,
   framesOf,
@@ -43,6 +55,7 @@ import {
   lintSource,
   parseDeck,
   sourceLocation,
+  texTokens,
 } from "@beamer-editor/core";
 import {
   editingPreviewOptions,
@@ -252,7 +265,8 @@ export const USAGE = `使い方: deck <command> ...
   deck lint <file> [--json]           デッキを検査
   deck format <file> [--write] [--json]  デッキを正規化
   deck outline <file> [--json]        フレーム一覧を表示
-  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査
+  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--capture <directory>] [--json]  編集プレビューを検査
+  deck verify <file> [--layout] [--tectonic <path>] [--report <file>] [--json]  検査結果を短く集約
   deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査
   deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]
   deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]
@@ -262,12 +276,22 @@ export const USAGE = `使い方: deck <command> ...
 `;
 
 /** E_* は成功出力と混ざらないよう常に stderr へ出す。 */
-function writeError(code: CliErrorCode, message: string, json: boolean): void {
+interface OutputSink {
+  stdout: { write(value: string): unknown };
+  stderr: { write(value: string): unknown };
+}
+
+function writeError(
+  code: CliErrorCode,
+  message: string,
+  json: boolean,
+  sink: OutputSink = process,
+): void {
   if (json) {
-    process.stderr.write(`${JSON.stringify({ error: { code, message } }, null, 2)}\n`);
+    sink.stderr.write(`${JSON.stringify({ error: { code, message } }, null, 2)}\n`);
   } else {
-    process.stderr.write(`${message}\n`);
-    if (code === "E_USAGE") process.stderr.write(USAGE);
+    sink.stderr.write(`${message}\n`);
+    if (code === "E_USAGE") sink.stderr.write(USAGE);
   }
 }
 
@@ -294,6 +318,7 @@ function reportCompileError(
   file: string,
   source: string,
   diagnostics: readonly LintDiagnostic[],
+  sink: OutputSink = process,
 ): number {
   const errors = lintJson(
     file,
@@ -301,17 +326,17 @@ function reportCompileError(
     diagnostics.filter((diagnostic) => diagnostic.severity === "error"),
   ).diagnostics;
   if (errors.length === 0) {
-    writeError("E_COMPILE", message, json);
+    writeError("E_COMPILE", message, json, sink);
     return exitCodeForError("E_COMPILE");
   }
   if (json) {
-    process.stderr.write(
+    sink.stderr.write(
       `${JSON.stringify({ error: { code: "E_COMPILE", message, diagnostics: errors } }, null, 2)}\n`,
     );
   } else {
-    process.stderr.write(`${message}\nlint のエラー(コンパイル失敗の原因かもしれません):\n`);
+    sink.stderr.write(`${message}\nlint のエラー(コンパイル失敗の原因かもしれません):\n`);
     for (const entry of errors)
-      process.stderr.write(
+      sink.stderr.write(
         `${file}:${entry.location.line}:${entry.location.column}: error ${entry.code}: ${entry.message}\n`,
       );
   }
@@ -372,23 +397,23 @@ function lintJson(file: string, source: string, diagnostics: readonly LintDiagno
   return { file, diagnostics: entries, summary: { errors, warnings, infos } };
 }
 
-async function runLint(file: string, json: boolean): Promise<number> {
+async function runLint(file: string, json: boolean, sink: OutputSink = process): Promise<number> {
   let source: string;
   try {
     source = await readFile(resolve(file), "utf8");
   } catch (error) {
-    writeError("E_IO", `読み込みに失敗しました: ${file}: ${errorMessage(error)}`, json);
+    writeError("E_IO", `読み込みに失敗しました: ${file}: ${errorMessage(error)}`, json, sink);
     return exitCodeForError("E_IO");
   }
   const probes = createNodeFileProbes(dirname(resolve(file)));
   const diagnostics = lintSource(source, { ...probes, ...(await skillLintOptions(file)) });
   const result = lintJson(file, source, diagnostics);
-  if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  else if (diagnostics.length === 0) process.stdout.write(`${file}: OK\n`);
+  if (json) sink.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else if (diagnostics.length === 0) sink.stdout.write(`${file}: OK\n`);
   else {
     for (const diagnostic of diagnostics) {
       const start = sourceLocation(source, diagnostic.span.start);
-      process.stdout.write(
+      sink.stdout.write(
         `${file}:${start.line}:${start.column}: ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}\n`,
       );
     }
@@ -424,15 +449,17 @@ export interface ParsedPreviewCheckArgs {
   input: string | undefined;
   frame: string | undefined;
   layout: boolean;
+  capture: string | undefined;
   json: boolean;
   error: string | undefined;
 }
 
-/** preview-check は成果物を作らないため、frame 指定と JSON だけを受け取る。 */
+/** capture は layout が検査を完了した後の HTML プレビュー PNG を新規 directory に保存する。 */
 export function parsePreviewCheckArgs(argv: readonly string[]): ParsedPreviewCheckArgs {
   let input: string | undefined;
   let frame: string | undefined;
   let layout = false;
+  let capture: string | undefined;
   let json = false;
   let error: string | undefined;
   const seen = new Set<string>();
@@ -448,6 +475,16 @@ export function parsePreviewCheckArgs(argv: readonly string[]): ParsedPreviewChe
         frame = value;
         index++;
       }
+    } else if (arg === "--capture") {
+      if (seen.has(arg)) error ??= "オプションを重複して指定できません: --capture";
+      seen.add(arg);
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-"))
+        error ??= "オプションには値が必要です: --capture";
+      else {
+        capture = value;
+        index++;
+      }
     } else if (arg === "--json" || arg === "--layout") {
       if (seen.has(arg)) error ??= `オプションを重複して指定できません: ${arg}`;
       seen.add(arg);
@@ -458,7 +495,9 @@ export function parsePreviewCheckArgs(argv: readonly string[]): ParsedPreviewChe
     else error ??= "preview-check には入力ファイルを 1 つ指定してください";
   }
   if (!error && input === undefined) error = "preview-check には入力ファイルを指定してください";
-  return { input, frame, layout, json, error };
+  if (!error && capture !== undefined && !layout)
+    error = "--capture には --layout を指定してください";
+  return { input, frame, layout, capture, json, error };
 }
 
 interface PreviewCheckDiagnostic {
@@ -500,14 +539,20 @@ type PreviewCheckStatus = {
 async function runPreviewCheck(
   parsed: ParsedPreviewCheckArgs,
   dependencies: CliDependencies,
+  sink: OutputSink = process,
 ): Promise<number> {
-  if (parsed.error) return usageError(parsed.error, parsed.json);
+  if (parsed.error) return usageError(parsed.error, parsed.json, sink);
   const input = parsed.input as string;
   let source: string;
   try {
     source = await readFile(resolve(input), "utf8");
   } catch (error) {
-    writeError("E_IO", `読み込みに失敗しました: ${input}: ${errorMessage(error)}`, parsed.json);
+    writeError(
+      "E_IO",
+      `読み込みに失敗しました: ${input}: ${errorMessage(error)}`,
+      parsed.json,
+      sink,
+    );
     return exitCodeForError("E_IO");
   }
 
@@ -525,7 +570,12 @@ async function runPreviewCheck(
       selector.kind === "number" ? frame.number === selector.value : frame.label === selector.value,
     );
     if (matches.length !== 1) {
-      writeError("E_INPUT", `指定された frame selector が不正です: ${selector.value}`, parsed.json);
+      writeError(
+        "E_INPUT",
+        `指定された frame selector が不正です: ${selector.value}`,
+        parsed.json,
+        sink,
+      );
       return exitCodeForError("E_INPUT");
     }
     selected = new Set(matches.map((frame) => frame.number));
@@ -539,8 +589,16 @@ async function runPreviewCheck(
       diagnostic.affectedFrames.some((number) => selected.has(number))
     );
   });
+  const selectedFrames = frames.filter(
+    (frame) => selected === undefined || selected.has(frame.number),
+  );
+  if (parsed.capture !== undefined && selectedFrames.length === 0) {
+    writeError("E_INPUT", "撮影できる frame がありません", parsed.json, sink);
+    return exitCodeForError("E_INPUT");
+  }
   let checks: string[] | PreviewCheckStatus[] = ["renderer", "image-references"];
   let layoutUnavailable: string | undefined;
+  let captureResult: import("./chromium-pipe.ts").CaptureResult | undefined;
   if (parsed.layout) {
     const { BROWSER_CHECKS, inspectSavedPreview } = await import("./preview-layout.ts");
     const deck = withEditableCanvasElements(
@@ -552,7 +610,16 @@ async function runPreviewCheck(
       },
       preview.expansionMap,
     );
-    const layout = await (dependencies.inspectSavedPreview ?? inspectSavedPreview)(input, deck);
+    const capture = parsed.capture === undefined ? undefined : resolve(parsed.capture);
+    if (capture !== undefined && (await pathExists(capture))) {
+      writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${capture}`, parsed.json, sink);
+      return exitCodeForError("E_OUTPUT_EXISTS");
+    }
+    const layout = await (dependencies.inspectSavedPreview ?? inspectSavedPreview)(
+      input,
+      deck,
+      capture,
+    );
     checks = [
       { name: "renderer", status: "completed" },
       { name: "image-references", status: "completed" },
@@ -567,6 +634,16 @@ async function runPreviewCheck(
       ...layoutSourceDiagnostics(deck, preview.expansionMap, layout.findings ?? []),
     );
     if (layout.status === "unavailable") layoutUnavailable = layout.message;
+    if (parsed.capture !== undefined) {
+      captureResult =
+        layout.status === "unavailable"
+          ? { status: "unavailable", files: [], message: layout.message }
+          : (layout.capture ?? {
+              status: "unavailable",
+              files: [],
+              message: "撮影結果を取得できませんでした。",
+            });
+    }
   }
   const diagnostics: PreviewCheckDiagnostic[] = sourceDiagnostics.map((diagnostic) => {
     return {
@@ -581,31 +658,35 @@ async function runPreviewCheck(
     };
   });
   const summary = previewCheckSummary(diagnostics);
-  const selectedFrames = frames.filter(
-    (frame) => selected === undefined || selected.has(frame.number),
-  );
   if (parsed.json) {
-    process.stdout.write(
-      `${JSON.stringify({ file: input, checks, frames: selectedFrames, diagnostics, summary }, null, 2)}\n`,
+    sink.stdout.write(
+      `${JSON.stringify({ file: input, checks, frames: selectedFrames, diagnostics, summary, ...(captureResult === undefined ? {} : { capture: { output: parsed.capture, scope: "html-without-fragments", overlay: 1, ...captureResult } }) }, null, 2)}\n`,
     );
   } else {
     if (parsed.layout)
-      process.stdout.write(
+      sink.stdout.write(
         `${input}: ブラウザー検査の対象は部分コンパイル画像を差し込む前の HTML です。\n`,
       );
     if (layoutUnavailable !== undefined)
-      process.stdout.write(
-        `${input}: ブラウザー検査を完了できませんでした。 ${layoutUnavailable}\n`,
-      );
+      sink.stdout.write(`${input}: ブラウザー検査を完了できませんでした。 ${layoutUnavailable}\n`);
     else if (diagnostics.length === 0)
-      process.stdout.write(`${input}: 編集プレビューは問題ありません\n`);
+      sink.stdout.write(`${input}: 編集プレビューは問題ありません\n`);
     for (const diagnostic of diagnostics) {
-      process.stdout.write(
+      sink.stdout.write(
         `${input}:${diagnostic.location.line}:${diagnostic.location.column}: ${diagnostic.severity} ${diagnostic.code}: ${previewDiagnosticMessage(diagnostic)}${checkFrame(diagnostic.frame)}\n`,
       );
     }
+    if (captureResult?.status === "unavailable") {
+      sink.stdout.write(`${input}: 画像を保存できませんでした。 ${captureResult.message}\n`);
+    } else if (captureResult) {
+      for (const item of captureResult.files)
+        sink.stdout.write(
+          `${input}: frame ${item.frame} -> ${join(parsed.capture as string, item.file)}\n`,
+        );
+    }
   }
-  if (layoutUnavailable !== undefined) return EXIT_CODE.operationalFailure;
+  if (layoutUnavailable !== undefined || captureResult?.status === "unavailable")
+    return EXIT_CODE.operationalFailure;
   if (summary.errors > 0) return EXIT_CODE.lintError;
   return summary.warnings > 0 ? EXIT_CODE.lintWarning : EXIT_CODE.success;
 }
@@ -616,6 +697,580 @@ export interface ParsedCheckArgs {
   json: boolean;
   write: boolean;
   error: string | undefined;
+}
+
+interface ParsedVerifyArgs {
+  input: string | undefined;
+  layout: boolean;
+  tectonic: string | undefined;
+  report: string | undefined;
+  json: boolean;
+  error: string | undefined;
+}
+
+function parseVerifyArgs(argv: readonly string[]): ParsedVerifyArgs {
+  let input: string | undefined;
+  let layout = false;
+  let tectonic: string | undefined;
+  let report: string | undefined;
+  let json = false;
+  let error: string | undefined;
+  const seen = new Set<string>();
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === "--json" || arg === "--layout") {
+      if (seen.has(arg)) error ??= `オプションを重複して指定できません: ${arg}`;
+      seen.add(arg);
+      if (arg === "--json") json = true;
+      else layout = true;
+    } else if (arg === "--tectonic" || arg === "--report") {
+      if (seen.has(arg)) error ??= `オプションを重複して指定できません: ${arg}`;
+      seen.add(arg);
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-"))
+        error ??= `オプションには値が必要です: ${arg}`;
+      else {
+        if (arg === "--tectonic") tectonic = value;
+        else report = value;
+        index++;
+      }
+    } else if (arg?.startsWith("-")) error ??= `不明なオプション: ${arg}`;
+    else if (input === undefined) input = arg;
+    else error ??= "verify には入力ファイルを 1 つ指定してください";
+  }
+  if (!error && input === undefined) error = "verify には入力ファイルを指定してください";
+  return { input, layout, tectonic, report, json, error };
+}
+
+type CapturedCommand = { exitCode: number; stdout: string; stderr: string };
+
+async function captureCommand(
+  action: (sink: OutputSink) => Promise<number>,
+): Promise<CapturedCommand> {
+  let stdout = "";
+  let stderr = "";
+  const sink: OutputSink = {
+    stdout: {
+      write: (value) => {
+        stdout += value;
+      },
+    },
+    stderr: {
+      write: (value) => {
+        stderr += value;
+      },
+    },
+  };
+  return { exitCode: await action(sink), stdout, stderr };
+}
+
+function jsonOutput(output: string): unknown {
+  try {
+    return output === "" ? undefined : JSON.parse(output);
+  } catch {
+    return undefined;
+  }
+}
+
+function compactDiagnostics(result: unknown, check: string) {
+  if (typeof result !== "object" || result === null || !("diagnostics" in result)) return [];
+  const diagnostics = result.diagnostics;
+  if (!Array.isArray(diagnostics)) return [];
+  return diagnostics.map((diagnostic) => {
+    const item = diagnostic as Record<string, unknown>;
+    const frame = item.frame as { number?: unknown; label?: unknown } | null | undefined;
+    const location = item.location as { line?: unknown; column?: unknown } | undefined;
+    const sourceLines = item.sourceLines as { start?: number; end?: number } | undefined;
+    return {
+      check,
+      severity: item.severity,
+      code: item.code,
+      ...(frame === null || frame === undefined
+        ? {}
+        : { frame: { number: frame.number, label: frame.label } }),
+      ...(location === undefined
+        ? {}
+        : { location: { line: location.line, column: location.column } }),
+      ...(sourceLines === undefined ? {} : { sourceLines }),
+      ...(Array.isArray(item.affectedFrames) ? { affectedFrames: item.affectedFrames } : {}),
+    };
+  });
+}
+
+function commandError(result: unknown) {
+  if (typeof result !== "object" || result === null || !("error" in result)) return undefined;
+  return result.error as { code: string; message?: string; diagnostics?: unknown };
+}
+
+function compactErrorStatus(result: unknown) {
+  const error = commandError(result);
+  return error && { code: error.code, message: compactMessage(error.message) };
+}
+
+function compactMessage(value: unknown) {
+  return typeof value === "string" ? value.replaceAll(/\s+/g, " ").slice(0, 240) : undefined;
+}
+
+type InputRevision = {
+  files: Map<string, FileRevision | null>;
+};
+
+type FileRevision = {
+  contents: Buffer;
+  device: bigint;
+  inode: bigint;
+  size: bigint;
+  modified: bigint;
+  changed: bigint;
+};
+
+async function fileRevision(path: string): Promise<FileRevision> {
+  const before = await stat(path, { bigint: true });
+  if (!before.isFile()) {
+    const error = new Error(`通常ファイルではありません: ${path}`) as NodeJS.ErrnoException;
+    error.code = "E_NONREGULAR";
+    throw error;
+  }
+  const contents = await readFile(path);
+  const after = await stat(path, { bigint: true });
+  if (
+    before.dev !== after.dev ||
+    before.ino !== after.ino ||
+    before.size !== after.size ||
+    before.mtimeNs !== after.mtimeNs ||
+    before.ctimeNs !== after.ctimeNs
+  )
+    throw new Error("入力ファイルの読み取り中に変更されました。");
+  return {
+    contents,
+    device: after.dev,
+    inode: after.ino,
+    size: after.size,
+    modified: after.mtimeNs,
+    changed: after.ctimeNs,
+  };
+}
+
+type TeXReference =
+  | { kind: "package"; name: string }
+  | { kind: "theme"; name: string; variant: string }
+  | { kind: "input"; name: string };
+
+function unbracedInputName(source: string, from: number): string | undefined {
+  let cursor = from;
+  while (cursor < source.length) {
+    const character = source[cursor];
+    if (character === "%") {
+      while (cursor < source.length && source[cursor] !== "\n") cursor++;
+      if (source[cursor] === "\n") cursor++;
+    } else if (character !== undefined && /\s/.test(character)) cursor++;
+    else break;
+  }
+  if (source[cursor] === "{") return undefined;
+  let name = "";
+  let quoted = false;
+  while (cursor < source.length) {
+    const character = source[cursor];
+    if (character === "%") {
+      while (cursor < source.length && source[cursor] !== "\n") cursor++;
+      if (source[cursor] === "\n") cursor++;
+      continue;
+    }
+    if (character === '"') {
+      quoted = !quoted;
+      cursor++;
+      continue;
+    }
+    if (character === undefined || (!quoted && /\s/.test(character))) break;
+    if (!quoted && character === "\\") return name || undefined;
+    if (!quoted && "{}".includes(character)) return undefined;
+    if (quoted && (character === "\n" || character === "\r")) return undefined;
+    name += character;
+    cursor++;
+  }
+  return quoted ? undefined : name || undefined;
+}
+
+/** Literal local references only: TeX runtime and macro-generated dependencies are intentionally excluded. */
+function texReferences(contents: Buffer): TeXReference[] {
+  const original = contents.toString("utf8");
+  const source = blankComments(original);
+  const executableStarts = new Set(
+    [...texTokens(original)]
+      .filter(
+        (token) =>
+          token.kind === "command" &&
+          [
+            "usepackage",
+            "RequirePackage",
+            "usetheme",
+            "usecolortheme",
+            "usefonttheme",
+            "useinnertheme",
+            "useoutertheme",
+            "input",
+            "include",
+          ].includes(token.name),
+      )
+      .map((token) => token.start),
+  );
+  const references: TeXReference[] = [];
+  for (const match of source.matchAll(
+    /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g,
+  )) {
+    if (!executableStarts.has(match.index)) continue;
+    for (const name of (match[1] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item && !/[\\#]/.test(item)))
+      references.push({ kind: "package", name });
+  }
+  for (const match of source.matchAll(
+    /\\use(?:(color|font|inner|outer))?theme\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g,
+  )) {
+    if (!executableStarts.has(match.index)) continue;
+    for (const name of (match[2] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item && !/[\\#]/.test(item)))
+      references.push({ kind: "theme", name, variant: match[1] ?? "" });
+  }
+  for (const match of source.matchAll(/\\(?:input|include)\s*\{([^{}]*)\}/g)) {
+    if (!executableStarts.has(match.index)) continue;
+    const name = (match[1] ?? "").trim();
+    if (name && !/[\\#]/.test(name)) references.push({ kind: "input", name });
+  }
+  for (const token of texTokens(original)) {
+    if (token.kind !== "command" || token.name !== "input") continue;
+    const name = unbracedInputName(original, token.end);
+    if (name && !/[\\#]/.test(name)) references.push({ kind: "input", name });
+  }
+  return references;
+}
+
+function localReferenceCandidates(
+  reference: TeXReference,
+  containing: string,
+  root: string,
+  templateDirectories: readonly string[],
+): string[] {
+  const name =
+    reference.kind === "theme"
+      ? `beamer${reference.variant}theme${reference.name}${reference.name.endsWith(".sty") ? "" : ".sty"}`
+      : reference.kind === "package"
+        ? `${reference.name}${reference.name.endsWith(".sty") ? "" : ".sty"}`
+        : reference.name;
+  // Tectonic tries the .tex fallback even when the literal name already contains a suffix.
+  const names = reference.kind === "input" ? [name, `${name}.tex`] : [name];
+  return [
+    ...new Set([
+      ...names.flatMap((item) => [resolve(dirname(containing), item), resolve(root, item)]),
+      ...(reference.kind === "theme"
+        ? templateDirectories.map((directory) => resolve(root, "templates", directory, name))
+        : []),
+    ]),
+  ];
+}
+
+async function inputRevision(input: string): Promise<InputRevision> {
+  const source = resolve(input);
+  const root = resolve(dirname(source));
+  const templateDirectories = nodeTemplateFileSystem(root).templateDirs();
+  const files = new Map<string, FileRevision | null>();
+  const pending = [source];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (path === undefined || files.has(path)) continue;
+    try {
+      const revision = await fileRevision(path);
+      files.set(path, revision);
+      for (const reference of texReferences(revision.contents)) {
+        for (const candidate of localReferenceCandidates(
+          reference,
+          path,
+          root,
+          templateDirectories,
+        )) {
+          if (!files.has(candidate)) pending.push(candidate);
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (path === source || !["ENOENT", "ENOTDIR", "E_NONREGULAR"].includes(code ?? ""))
+        throw error;
+      // Keep literal missing candidates too: creating one while verify runs invalidates the result.
+      files.set(path, null);
+    }
+  }
+  return { files };
+}
+
+function fileRevisionsEqual(left: FileRevision | null, right: FileRevision | null) {
+  if (left === null || right === null) return left === right;
+  return (
+    Buffer.compare(left.contents, right.contents) === 0 &&
+    left.device === right.device &&
+    left.inode === right.inode &&
+    left.size === right.size &&
+    left.modified === right.modified &&
+    left.changed === right.changed
+  );
+}
+
+async function inputIsUnchanged(input: string, original: InputRevision): Promise<boolean> {
+  try {
+    const current = await inputRevision(input);
+    return (
+      current.files.size === original.files.size &&
+      [...original.files].every(
+        ([path, revision]) =>
+          current.files.has(path) && fileRevisionsEqual(revision, current.files.get(path) ?? null),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface VerificationReportFile {
+  writeFile(contents: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface VerificationReportIO {
+  canonicalDirectory(path: string): Promise<string>;
+  makeTemporaryDirectory(prefix: string): Promise<string>;
+  openFile(path: string, flags: "wx"): Promise<VerificationReportFile>;
+  linkFile(existingPath: string, newPath: string): Promise<void>;
+  removeDirectory(path: string): Promise<void>;
+}
+
+const nodeVerificationReportIO: VerificationReportIO = {
+  canonicalDirectory: realpath,
+  makeTemporaryDirectory: mkdtemp,
+  openFile: (path, flags) => open(path, flags),
+  linkFile: link,
+  removeDirectory: (path) => rm(path, { recursive: true, force: true }),
+};
+
+/** Stage under the canonical parent, then atomically publish without replacing an existing report. */
+export async function writeVerificationReport(
+  output: string,
+  contents: string | ((publishedOutput: string) => string),
+  io: VerificationReportIO = nodeVerificationReportIO,
+  afterWrite?: () => Promise<void>,
+): Promise<string> {
+  const parent = await io.canonicalDirectory(dirname(output));
+  const finalPath = join(parent, basename(output));
+  let stagingDirectory: string | undefined;
+  let file: VerificationReportFile | undefined;
+  try {
+    stagingDirectory = await io.makeTemporaryDirectory(join(parent, ".deck-verify-"));
+    file = await io.openFile(join(stagingDirectory, "report.json"), "wx");
+    await file.writeFile(typeof contents === "string" ? contents : contents(finalPath));
+    await file.close();
+    file = undefined;
+    await afterWrite?.();
+    await io.linkFile(join(stagingDirectory, "report.json"), finalPath);
+    return finalPath;
+  } catch (error) {
+    if (file !== undefined) {
+      await file.close().catch(() => undefined);
+    }
+    throw error;
+  } finally {
+    if (stagingDirectory !== undefined)
+      await io.removeDirectory(stagingDirectory).catch(() => undefined);
+  }
+}
+
+/** Run the existing checks without widening their machine-inspection scope. */
+async function runVerify(parsed: ParsedVerifyArgs, dependencies: CliDependencies): Promise<number> {
+  if (parsed.error) return usageError(parsed.error, parsed.json);
+  const input = parsed.input as string;
+  const output = parsed.report === undefined ? undefined : resolve(parsed.report);
+  if (output !== undefined && (await pathExists(output))) {
+    writeError("E_OUTPUT_EXISTS", `出力先は既に存在します: ${parsed.report}`, parsed.json);
+    return exitCodeForError("E_OUTPUT_EXISTS");
+  }
+  let original: InputRevision;
+  try {
+    original = await inputRevision(input);
+  } catch (error) {
+    writeError("E_IO", `入力を固定できません: ${input}: ${errorMessage(error)}`, parsed.json);
+    return exitCodeForError("E_IO");
+  }
+  const changed = async () => {
+    if (await inputIsUnchanged(input, original)) return false;
+    writeError(
+      "E_IO",
+      `検証中に入力が変更されました。保存後に再実行してください: ${input}`,
+      parsed.json,
+    );
+    return true;
+  };
+  const lint = await captureCommand((sink) => runLint(input, true, sink));
+  if (await changed()) return EXIT_CODE.operationalFailure;
+  const check = await captureCommand((sink) =>
+    runCheck(
+      { input, tectonic: parsed.tectonic, json: true, write: false, error: undefined },
+      dependencies,
+      sink,
+    ),
+  );
+  if (await changed()) return EXIT_CODE.operationalFailure;
+  const preview = await captureCommand((sink) =>
+    runPreviewCheck(
+      {
+        input,
+        frame: undefined,
+        layout: parsed.layout,
+        capture: undefined,
+        json: true,
+        error: undefined,
+      },
+      dependencies,
+      sink,
+    ),
+  );
+  if (await changed()) return EXIT_CODE.operationalFailure;
+  const parseOutput = ({ exitCode, stdout, stderr }: CapturedCommand) => ({
+    exitCode,
+    stdout: jsonOutput(stdout),
+    stderr: jsonOutput(stderr),
+  });
+  const parsedOutputs = {
+    lint: parseOutput(lint),
+    check: parseOutput(check),
+    preview: parseOutput(preview),
+  };
+  const diagnostics = Object.entries(parsedOutputs).flatMap(([name, value]) => [
+    ...compactDiagnostics(value.stdout, name),
+    ...compactDiagnostics(commandError(value.stderr), name),
+  ]);
+  const previewJson = parsedOutputs.preview.stdout as
+    | { checks: (string | PreviewCheckStatus)[] }
+    | undefined;
+  const previewChecks =
+    previewJson?.checks.map((item) =>
+      typeof item === "string"
+        ? { name: item, status: "completed" as const }
+        : { ...item, message: compactMessage(item.message) },
+    ) ?? [];
+  const unavailable = previewChecks.find((item) => item.status === "unavailable");
+  const browserStatus = !parsed.layout
+    ? "not-requested"
+    : unavailable || !previewJson
+      ? "unavailable"
+      : "completed";
+  const checks = Object.entries(parsedOutputs).map(([name, value]) => ({
+    name,
+    status:
+      value.stdout === undefined || (name === "preview" && unavailable !== undefined)
+        ? "unavailable"
+        : "completed",
+    exitCode: value.exitCode,
+    error: compactErrorStatus(value.stderr),
+  }));
+  const exitCode = Math.max(lint.exitCode, check.exitCode, preview.exitCode);
+  const result = {
+    file: input,
+    exitCode,
+    checks,
+    previewChecks,
+    browserStatus,
+    diagnostics,
+    visual: { status: "unreviewed", browserRequested: parsed.layout },
+    ...(parsed.report === undefined
+      ? {}
+      : { report: { output: parsed.report, status: "completed" as const } }),
+  };
+  let successfulReport = result.report;
+  const writeSummary = (finalExitCode: number, report: unknown = result.report) => {
+    if (parsed.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ...result, exitCode: finalExitCode, ...(report === undefined ? {} : { report }) })}\n`,
+      );
+      return;
+    }
+    for (const check of checks) {
+      const error = check.error ? ` ${check.error.code} ${check.error.message ?? ""}` : "";
+      process.stdout.write(`${check.name}: ${check.status} (${check.exitCode})${error}\n`);
+    }
+    const reason = unavailable && "message" in unavailable ? unavailable.message : undefined;
+    process.stdout.write(`browser: ${browserStatus}${reason ? ` ${reason}` : ""}\n`);
+    for (const diagnostic of diagnostics) {
+      const frame =
+        diagnostic.frame === undefined
+          ? ""
+          : ` frame ${diagnostic.frame.number}${diagnostic.frame.label == null ? "" : ` (${diagnostic.frame.label})`}`;
+      const location = diagnostic.location
+        ? ` ${diagnostic.location.line}:${diagnostic.location.column}`
+        : diagnostic.sourceLines
+          ? ` ${diagnostic.sourceLines.start}${diagnostic.sourceLines.end === diagnostic.sourceLines.start ? "" : `-${diagnostic.sourceLines.end}`}`
+          : "";
+      process.stdout.write(
+        `${diagnostic.check} ${diagnostic.severity} ${diagnostic.code}${frame}${location}\n`,
+      );
+    }
+    process.stdout.write("visual: unreviewed\n");
+    if (report !== undefined) {
+      const state = report as { output?: unknown; status?: unknown };
+      process.stdout.write(`report: ${String(state.status)} ${String(state.output)}\n`);
+    }
+    process.stdout.write(`${input}: verify exit ${finalExitCode}\n`);
+  };
+  if (output !== undefined) {
+    try {
+      const afterWrite = async () => {
+        if (await inputIsUnchanged(input, original)) return;
+        throw Object.assign(
+          new Error("検証中に入力が変更されました。保存後に再実行してください。"),
+          {
+            code: "E_INPUT_CHANGED",
+          },
+        );
+      };
+      const reportContents = (publishedOutput: string) =>
+        `${JSON.stringify(
+          {
+            ...result,
+            report: { output: publishedOutput, status: "completed" },
+            details: parsedOutputs,
+          },
+          null,
+          2,
+        )}\n`;
+      const publishedOutput = dependencies.writeVerificationReport
+        ? await dependencies.writeVerificationReport(output, reportContents, afterWrite)
+        : await writeVerificationReport(output, reportContents, undefined, afterWrite);
+      successfulReport = { output: publishedOutput, status: "completed" as const };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code === "EEXIST" ? "E_OUTPUT_EXISTS" : "E_IO";
+      const message =
+        code === "E_OUTPUT_EXISTS"
+          ? `出力先は既に存在します: ${parsed.report}`
+          : `レポートを保存できません: ${parsed.report}: ${errorMessage(error)}`;
+      const inputChanged = (error as NodeJS.ErrnoException).code === "E_INPUT_CHANGED";
+      if (inputChanged) {
+        writeError(
+          "E_IO",
+          "検証中に入力が変更されました。保存後に再実行してください。",
+          parsed.json,
+        );
+        return EXIT_CODE.operationalFailure;
+      }
+      writeSummary(EXIT_CODE.operationalFailure, {
+        output: parsed.report,
+        status: "unavailable",
+        reason: compactMessage(message),
+      });
+      writeError(code, message, parsed.json);
+      return EXIT_CODE.operationalFailure;
+    }
+  }
+  writeSummary(exitCode, successfulReport);
+  return exitCode;
 }
 
 /** check は値を伴う --tectonic を持つので汎用パーサとは分離する。 */
@@ -759,9 +1414,13 @@ function checkSummary(diagnostics: readonly CheckDiagnostic[]) {
   return { errors, warnings, infos };
 }
 
-function writeCheckText(file: string, diagnostics: readonly CheckDiagnostic[]): void {
+function writeCheckText(
+  file: string,
+  diagnostics: readonly CheckDiagnostic[],
+  sink: OutputSink = process,
+): void {
   if (diagnostics.length === 0) {
-    process.stdout.write(`${file}: OK\n`);
+    sink.stdout.write(`${file}: OK\n`);
     return;
   }
   for (const diagnostic of diagnostics) {
@@ -774,21 +1433,30 @@ function writeCheckText(file: string, diagnostics: readonly CheckDiagnostic[]): 
               : `-${diagnostic.sourceLines.end}`
           }`
         : file;
-    process.stdout.write(
+    sink.stdout.write(
       `${position}: ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${checkFrame(diagnostic.frame)}\n`,
     );
   }
 }
 
-async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies): Promise<number> {
-  if (parsed.error) return usageError(parsed.error, parsed.json);
-  if (parsed.write) return usageError("check は --write をサポートしません", parsed.json);
+async function runCheck(
+  parsed: ParsedCheckArgs,
+  dependencies: CliDependencies,
+  sink: OutputSink = process,
+): Promise<number> {
+  if (parsed.error) return usageError(parsed.error, parsed.json, sink);
+  if (parsed.write) return usageError("check は --write をサポートしません", parsed.json, sink);
   const input = parsed.input as string;
   let source: string;
   try {
     source = await readFile(resolve(input), "utf8");
   } catch (error) {
-    writeError("E_IO", `読み込みに失敗しました: ${input}: ${errorMessage(error)}`, parsed.json);
+    writeError(
+      "E_IO",
+      `読み込みに失敗しました: ${input}: ${errorMessage(error)}`,
+      parsed.json,
+      sink,
+    );
     return exitCodeForError("E_IO");
   }
   const lintDiagnostics = lintSource(source, {
@@ -815,8 +1483,15 @@ async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies):
         ? (possibleCode as CliErrorCode)
         : "E_INTERNAL";
     if (code === "E_COMPILE" && isTexFailure(error))
-      return reportCompileError(errorMessage(error), parsed.json, input, source, lintDiagnostics);
-    writeError(code, errorMessage(error), parsed.json);
+      return reportCompileError(
+        errorMessage(error),
+        parsed.json,
+        input,
+        source,
+        lintDiagnostics,
+        sink,
+      );
+    writeError(code, errorMessage(error), parsed.json, sink);
     return exitCodeForError(code);
   }
   const diagnostics = [
@@ -826,7 +1501,7 @@ async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies):
   ];
   const summary = checkSummary(diagnostics);
   if (parsed.json) {
-    process.stdout.write(
+    sink.stdout.write(
       `${JSON.stringify(
         {
           file: input,
@@ -839,7 +1514,7 @@ async function runCheck(parsed: ParsedCheckArgs, dependencies: CliDependencies):
       )}\n`,
     );
   } else {
-    writeCheckText(input, diagnostics);
+    writeCheckText(input, diagnostics, sink);
   }
   if (summary.errors > 0) return EXIT_CODE.lintError;
   if (summary.warnings > 0) return EXIT_CODE.lintWarning;
@@ -982,6 +1657,12 @@ export interface CliDependencies {
     options: { flag: "wx" },
   ) => Promise<void>;
   cleanupSnapshotDirectory?: (path: string) => Promise<void>;
+  /** Test seam for the final report publication boundary. */
+  writeVerificationReport?: (
+    output: string,
+    contents: (publishedOutput: string) => string,
+    afterWrite?: () => Promise<void>,
+  ) => Promise<string>;
 }
 
 export interface ParsedSnapshotArgs {
@@ -1327,8 +2008,8 @@ async function runExport(parsed: ParsedExportArgs, dependencies: CliDependencies
   }
 }
 
-function usageError(message: string, json: boolean): number {
-  writeError("E_USAGE", message, json);
+function usageError(message: string, json: boolean, sink: OutputSink = process): number {
+  writeError("E_USAGE", message, json, sink);
   return exitCodeForError("E_USAGE");
 }
 
@@ -1342,6 +2023,7 @@ export async function run(
   if (argv[0] === "snapshot") return runSnapshot(parseSnapshotArgs(argv.slice(1)), dependencies);
   if (argv[0] === "preview-check")
     return runPreviewCheck(parsePreviewCheckArgs(argv.slice(1)), dependencies);
+  if (argv[0] === "verify") return runVerify(parseVerifyArgs(argv.slice(1)), dependencies);
   const { command, sub, family, json, write, updateSkill, updatePreamble, unknownOptions } =
     parseArgs(argv);
   if (unknownOptions.length > 0) return usageError(`不明なオプション: ${unknownOptions[0]}`, json);

@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -17,6 +18,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type CompileDeckFramesRequest,
+  compileDeckFrames,
   findDeckFrames,
   PdfExportError,
   type PdfExportProgress,
@@ -31,6 +33,7 @@ import {
   parsePreviewCheckArgs,
   parseSnapshotArgs,
   run,
+  writeVerificationReport,
 } from "../src/cli.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -293,7 +296,8 @@ describe("deck lint", () => {
         "  deck lint <file> [--json]           デッキを検査\n" +
         "  deck format <file> [--write] [--json]  デッキを正規化\n" +
         "  deck outline <file> [--json]        フレーム一覧を表示\n" +
-        "  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査\n" +
+        "  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--capture <directory>] [--json]  編集プレビューを検査\n" +
+        "  deck verify <file> [--layout] [--tectonic <path>] [--report <file>] [--json]  検査結果を短く集約\n" +
         "  deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査\n" +
         "  deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]\n" +
         "  deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]\n" +
@@ -312,9 +316,77 @@ describe("deck preview-check", () => {
       input: "talk.tex",
       frame: "label:42",
       layout: true,
+      capture: undefined,
       json: true,
       error: undefined,
     });
+  });
+
+  it("requires layout before it accepts a new capture directory", () => {
+    expect(parsePreviewCheckArgs(["talk.tex", "--capture", "images"])).toMatchObject({
+      capture: "images",
+      error: "--capture には --layout を指定してください",
+    });
+    expect(parsePreviewCheckArgs(["talk.tex", "--layout", "--capture", "images"])).toMatchObject({
+      capture: "images",
+      layout: true,
+      error: undefined,
+    });
+  });
+
+  it("rejects capture before starting the browser when the deck has no frames", async () => {
+    const source = await fixture("empty.tex", String.raw`\begin{document}\end{document}`);
+    const inspectSavedPreview = vi.fn<CliDependencies["inspectSavedPreview"] & {}>();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["preview-check", source.path, "--layout", "--capture", "images", "--json"], {
+          inspectSavedPreview,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(inspectSavedPreview).not.toHaveBeenCalled();
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_INPUT", message: "撮影できる frame がありません" },
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("keeps completed findings when a capture transport is unavailable", async () => {
+    const input = join(ROOT, "fixtures/preview-phase3/layout.slide.tex");
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
+      status: "completed",
+      capture: { status: "unavailable", message: "capture write failed", files: [] },
+      findings: [{ code: "B001", frame: 2 }],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(
+          [
+            "preview-check",
+            input,
+            "--frame",
+            "damaged",
+            "--layout",
+            "--capture",
+            "new-images",
+            "--json",
+          ],
+          { inspectSavedPreview },
+        ),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+        checks: expect.arrayContaining([
+          expect.objectContaining({ name: "layout", status: "completed" }),
+        ]),
+        capture: { output: "new-images", status: "unavailable", files: [] },
+        diagnostics: [{ code: "B001", frame: { number: 2, label: "damaged" } }],
+      });
+    } finally {
+      stdout.mockRestore();
+    }
   });
 
   it("reports renderer diagnostics, missing images, and selected frames in JSON", async () => {
@@ -1489,6 +1561,467 @@ describe("deck snapshot", () => {
       expect(code).toBe(EXIT_CODE.operationalFailure);
       expect(JSON.parse(stderr).error).toEqual({ code: "E_INPUT", message });
       await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+});
+
+describe("deck verify", () => {
+  it("removes only its own unfinished staged report and leaves an existing report alone", async () => {
+    const output = join(await temporaryDirectory(), "verify.json");
+    const writeFailure = new Error("disk full");
+    await expect(
+      writeVerificationReport(output, "partial", undefined, async () => {
+        throw writeFailure;
+      }),
+    ).rejects.toBe(writeFailure);
+    await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeVerificationReport(output, "complete");
+    expect(await readFile(output, "utf8")).toBe("complete");
+
+    const existing = join(await temporaryDirectory(), "existing.json");
+    await writeFile(existing, "keep", "utf8");
+    await expect(writeVerificationReport(existing, "replacement")).rejects.toMatchObject({
+      code: "EEXIST",
+    });
+    expect(await readFile(existing, "utf8")).toBe("keep");
+  });
+
+  it("publishes from the canonical parent and never replaces a raced report", async () => {
+    const root = await temporaryDirectory();
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await mkdir(first);
+    await mkdir(second);
+    const alias = join(root, "report-parent");
+    await symlinkDirectory(first, alias);
+    const output = join(alias, "verify.json");
+    let absentBeforeHook = false;
+    await writeVerificationReport(output, "published", undefined, async () => {
+      await expect(stat(join(first, "verify.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      absentBeforeHook = true;
+    });
+    expect(absentBeforeHook).toBe(true);
+    expect(await readFile(join(first, "verify.json"), "utf8")).toBe("published");
+
+    const switched = join(alias, "switched.json");
+    await writeFile(join(second, "switched.json"), "keep", "utf8");
+    const writeFailure = new Error("hook failure");
+    await expect(
+      writeVerificationReport(switched, "stale", undefined, async () => {
+        removeDirectoryLink(alias);
+        await symlinkDirectory(second, alias);
+        throw writeFailure;
+      }),
+    ).rejects.toBe(writeFailure);
+    await expect(stat(join(first, "switched.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(second, "switched.json"), "utf8")).toBe("keep");
+    expect(await readdir(first)).toEqual(["verify.json"]);
+
+    const raced = join(first, "raced.json");
+    await expect(
+      writeVerificationReport(raced, "loser", undefined, async () => {
+        await writeFile(raced, "winner", { flag: "wx" });
+      }),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(raced, "utf8")).toBe("winner");
+    expect(await readdir(first)).toEqual(["raced.json", "verify.json"]);
+  });
+
+  it("reports the committed canonical report path after its lexical parent is retargeted", async () => {
+    const root = await temporaryDirectory();
+    const first = join(root, "first");
+    const second = join(root, "second");
+    await mkdir(first);
+    await mkdir(second);
+    const alias = join(root, "report-parent");
+    await symlinkDirectory(first, alias);
+    const source = await fixture(
+      "verify-canonical-report.tex",
+      String.raw`\begin{document}\begin{frame}{One}valid\end{frame}\end{document}`,
+    );
+    const report = join(alias, "verify.json");
+    await writeFile(join(second, "verify.json"), "keep", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const publishReport: NonNullable<CliDependencies["writeVerificationReport"]> = async (
+      output,
+      contents,
+      afterWrite,
+    ) =>
+      writeVerificationReport(output, contents, undefined, async () => {
+        removeDirectoryLink(alias);
+        await symlinkDirectory(second, alias);
+        await afterWrite?.();
+      });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], {
+          compileDeckFrames,
+          writeVerificationReport: publishReport,
+        }),
+      ).toBe(EXIT_CODE.lintWarning);
+      const expected = join(await realpath(first), "verify.json");
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0])).report).toEqual({
+        output: expected,
+        status: "completed",
+      });
+      expect(JSON.parse(await readFile(expected, "utf8")).report).toEqual({
+        output: expected,
+        status: "completed",
+      });
+      expect(await readFile(join(second, "verify.json"), "utf8")).toBe("keep");
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("keeps an unavailable layout reason compact and writes the full command outputs to its report", async () => {
+    const source = await fixture(
+      "verify.tex",
+      String.raw`\begin{document}\begin{frame}[label=one]{One}A\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const message = `browser process stopped\n${"long diagnostics ".repeat(50)}`;
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
+      status: "unavailable",
+      message,
+      findings: [],
+    });
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--layout", "--report", report, "--json"], {
+          inspectSavedPreview,
+          compileDeckFrames,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const compact = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(compact.checks).toContainEqual({
+        name: "preview",
+        status: "unavailable",
+        exitCode: 3,
+      });
+      expect(compact.previewChecks).toContainEqual({
+        name: "layout",
+        status: "unavailable",
+        scope: "html-without-fragments",
+        message: message.replace("\n", " ").slice(0, 240),
+      });
+      expect(compact.visual).toEqual({ status: "unreviewed", browserRequested: true });
+      const details = JSON.parse(await readFile(report, "utf8"));
+      expect(details.details.preview.stdout.checks).toContainEqual({
+        name: "layout",
+        status: "unavailable",
+        scope: "html-without-fragments",
+        message,
+      });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("keeps the TeX error code and lint diagnostic while omitting the long log from stdout", async () => {
+    const source = join(ROOT, "fixtures/validation-review/missing.slide.tex");
+    const report = join(await temporaryDirectory(), "verify.json");
+    const log = `Missing image\n${"XeTeX output ".repeat(100)}`;
+    const compileDeckFrames = async () => {
+      throw new PdfExportError("E_COMPILE", log, undefined, { texFailed: true });
+    };
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(2);
+      const output = String(stdout.mock.calls[0]?.[0]);
+      const compact = JSON.parse(output);
+      expect(compact.checks).toContainEqual({
+        name: "check",
+        status: "unavailable",
+        exitCode: 2,
+        error: { code: "E_COMPILE", message: log.replace("\n", " ").slice(0, 240) },
+      });
+      expect(compact.diagnostics).toContainEqual({
+        check: "check",
+        severity: "error",
+        code: "L004",
+        location: { line: 8, column: 3 },
+      });
+      expect(compact.visual).toEqual({ status: "unreviewed", browserRequested: false });
+      expect(output).not.toContain("XeTeX output ".repeat(30));
+      const details = JSON.parse(await readFile(report, "utf8"));
+      expect(details.details.check.stderr.error.message).toBe(log);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("rejects a stale verification when the input changes during compilation", async () => {
+    const source = await fixture(
+      "verify-revision.tex",
+      String.raw`\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(source.path, String.raw`\begin{document}\begin{frame}{After}`, "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toEqual({
+        error: { code: "E_IO", message: expect.stringContaining("検証中に入力が変更されました") },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("rejects a stale verification when a literal local package changes during compilation", async () => {
+    const source = await fixture(
+      "verify-package.tex",
+      String.raw`\documentclass{beamer}\usepackage{local-style}\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const localStyle = join(dirname(source.path), "local-style.sty");
+    await writeFile(localStyle, "\\ProvidesPackage{local-style}\n", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(localStyle, "\\ProvidesPackage{local-style}\n% changed\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it.each([
+    [
+      "an extensionless filename after comment trivia",
+      " % a comment before the literal filename\nlocal-extra",
+      "local-extra.tex",
+    ],
+    ["a quoted filename", ' "extra file.tex"', "extra file.tex"],
+    ["a quoted filename segment with a suffix", ' "extra file".ltx', "extra file.ltx"],
+    ["a filename continued across a comment", " ex% split\ntra.tex", "extra.tex"],
+  ])("rejects a stale verification when an unbraced input uses %s", async (_case, input, filename) => {
+    const source = await fixture(
+      "verify-unbraced-input.tex",
+      `\\documentclass{beamer}\\input${input}\\begin{document}\\begin{frame}{Before}valid\\end{frame}\\end{document}`,
+    );
+    const extra = join(dirname(source.path), filename);
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(extra, "% created while compiling\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it.each([
+    [String.raw`\input{slides.shared}`, "slides.shared.tex"],
+    [String.raw`\input slides.shared`, "slides.shared.tex"],
+    [String.raw`\input{slides.tex}`, "slides.tex.tex"],
+  ])(
+    "tracks the .tex fallback for %s when the input changes during compilation",
+    async (input, filename) => {
+      const source = await fixture(
+        "verify-dotted-input.tex",
+        `\\documentclass{beamer}\n%% deck-source-version: 1\n${input}\n\\begin{document}\n\\begin{frame}{One}Valid\\end{frame}\n\\end{document}\n`,
+      );
+      const dependency = join(dirname(source.path), filename);
+      const report = join(dirname(source.path), "verify.json");
+      await writeFile(dependency, "% valid local input\n", "utf8");
+      const realCompile = process.env.TECTONIC_INTEGRATION === "1";
+      const compileThenSave: NonNullable<CliDependencies["compileDeckFrames"]> = async (
+        request,
+      ) => {
+        const result = realCompile
+          ? await compileDeckFrames(request)
+          : { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+        await writeFile(
+          dependency,
+          "% changed local input\n\\undefinedVerifyTestCommand\n",
+          "utf8",
+        );
+        return result;
+      };
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        expect(
+          await run(["verify", source.path, "--report", report, "--json"], {
+            compileDeckFrames: compileThenSave,
+          }),
+        ).toBe(EXIT_CODE.operationalFailure);
+        expect(JSON.parse(String(stderr.mock.calls[0]?.[0])).error).toMatchObject({
+          code: "E_IO",
+          message: expect.stringContaining("検証中に入力が変更されました"),
+        });
+        expect(stdout).not.toHaveBeenCalled();
+        await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+      if (realCompile) {
+        const checked = runCli("check", source.path, "--json");
+        expect(checked.status).toBe(EXIT_CODE.operationalFailure);
+        expect(JSON.parse(checked.stderr).error).toMatchObject({
+          code: "E_COMPILE",
+          message: expect.stringContaining("Undefined control sequence"),
+        });
+      }
+    },
+    15_000,
+  );
+
+  it("rejects a stale verification when a nested theme dependency changes during compilation", async () => {
+    const source = await fixture(
+      "verify-theme.tex",
+      String.raw`\documentclass{beamer}\usetheme{local}\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const theme = join(dirname(source.path), "beamerthemelocal.sty");
+    const nested = join(dirname(source.path), "nested-style.sty");
+    await writeFile(theme, "\\RequirePackage{nested-style}\n", "utf8");
+    await writeFile(nested, "\\ProvidesPackage{nested-style}\n", "utf8");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => {
+      await writeFile(nested, "\\ProvidesPackage{nested-style}\n% changed\n", "utf8");
+      return { engineVersion: "test", frames: [], warnings: [], layoutDiagnostics: [] };
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(
+        EXIT_CODE.operationalFailure,
+      );
+      expect(String(stderr.mock.calls[0]?.[0])).toContain("検証中に入力が変更されました");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("rejects a save that changes while publishing its report", async () => {
+    const source = await fixture(
+      "verify-report-revision.tex",
+      String.raw`\begin{document}\begin{frame}{Before}valid\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const writeVerificationReport: NonNullable<CliDependencies["writeVerificationReport"]> = async (
+      _output,
+      _contents,
+      afterWrite,
+    ) => {
+      await writeFile(source.path, String.raw`\begin{document}\begin{frame}{After}`, "utf8");
+      await afterWrite?.();
+      return resolve(_output);
+    };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--report", report, "--json"], {
+          compileDeckFrames,
+          writeVerificationReport,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_IO", message: expect.stringContaining("検証中に入力が変更されました") },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("keeps diagnostics in stdout when report publication fails", async () => {
+    const source = join(ROOT, "fixtures/validation-review/missing.slide.tex");
+    const report = join(await temporaryDirectory(), "missing-parent", "verify.json");
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const summary = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(summary).toMatchObject({
+        exitCode: EXIT_CODE.operationalFailure,
+        report: { output: report, status: "unavailable" },
+      });
+      expect(summary.diagnostics).toContainEqual(
+        expect.objectContaining({ check: "lint", code: "L004", severity: "error" }),
+      );
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toMatchObject({
+        error: { code: "E_IO" },
+      });
+      await expect(stat(report)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
+  it("uses source lines in the human summary when a check diagnostic has no location", async () => {
+    const source = await fixture(
+      "verify-lines.tex",
+      String.raw`\begin{document}\begin{frame}{One}valid\end{frame}\end{document}`,
+    );
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [
+        {
+          kind: "overfull-hbox" as const,
+          message: "Overfull",
+          excessPt: 2,
+          frame: null,
+          sourceLines: { start: 5, end: 6 },
+        },
+      ],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await run(["verify", source.path], { compileDeckFrames })).toBe(EXIT_CODE.lintWarning);
+      expect(stdout.mock.calls.map(([value]) => String(value)).join("")).toContain(
+        "check warning overfull-hbox 5-6",
+      );
+    } finally {
+      stdout.mockRestore();
     }
   });
 });

@@ -1,12 +1,28 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { type LayoutFinding, parseLayoutFindings } from "@beamer-editor/renderer";
 
 export type BrowserLayout =
-  | { status: "completed"; findings: LayoutFinding[] }
+  | { status: "completed"; findings: LayoutFinding[]; capture?: CaptureResult }
   | { status: "unavailable"; message: string; findings?: LayoutFinding[] };
+
+interface BrowserCapture {
+  frame: number;
+  file: string;
+}
+
+export type CaptureResult =
+  | { status: "completed"; files: BrowserCapture[] }
+  | { status: "unavailable"; files: []; message: string };
+
+interface CaptureRequest {
+  directory: string;
+  frames: readonly number[];
+}
 
 function parseSnapshot(text: string): { complete: boolean; findings: LayoutFinding[] } | undefined {
   if (text === "") return undefined;
@@ -36,6 +52,7 @@ export async function chromiumLayoutResult(
   profile: string,
   url: string,
   timeoutMs = 30_000,
+  captureRequest?: CaptureRequest,
 ): Promise<BrowserLayout> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const child = spawn(
@@ -132,8 +149,15 @@ export async function chromiumLayoutResult(
       const snapshot = typeof result === "string" ? parseSnapshot(result) : undefined;
       if (snapshot) {
         if (snapshot.complete) {
+          const capture = captureRequest
+            ? await captureFrames(send, sessionId, captureRequest)
+            : undefined;
           await send("Browser.close").catch(() => undefined);
-          return { status: "completed", findings: snapshot.findings };
+          return {
+            status: "completed",
+            findings: snapshot.findings,
+            ...(capture ? { capture } : {}),
+          };
         }
         findings = snapshot.findings;
       }
@@ -148,5 +172,57 @@ export async function chromiumLayoutResult(
     if (child.exitCode === null) child.kill();
     await Promise.race([closed, delay(1000)]);
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}
+
+/** Save one readable PNG per mounted slide after layout has settled. */
+async function captureFrames(
+  send: <T>(method: string, params?: object, sessionId?: string) => Promise<T>,
+  sessionId: string,
+  { directory, frames }: CaptureRequest,
+): Promise<CaptureResult> {
+  if (frames.length === 0)
+    return { status: "unavailable", files: [], message: "撮影できる frame がありません。" };
+  let reserved: string | undefined;
+  const captures: BrowserCapture[] = [];
+  try {
+    const output = join(await realpath(dirname(directory)), basename(directory));
+    await mkdir(output);
+    reserved = output;
+    for (const [index, number] of frames.entries()) {
+      const frame = await send<{
+        result?: { value?: { x: number; y: number; width: number; height: number } };
+      }>(
+        "Runtime.evaluate",
+        {
+          expression: `globalThis.deckCaptureClip(${index})`,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        sessionId,
+      );
+      const clip = frame.result?.value;
+      if (!clip || !(clip.width > 0 && clip.height > 0)) {
+        throw new Error(`フレーム ${number} の撮影範囲を取得できませんでした。`);
+      }
+      const shot = await send<{ data?: string }>(
+        "Page.captureScreenshot",
+        { format: "png", captureBeyondViewport: true, clip: { ...clip, scale: 1 } },
+        sessionId,
+      );
+      if (!shot.data) throw new Error(`フレーム ${number} の PNG を取得できませんでした。`);
+      const file = `frame-${String(number).padStart(6, "0")}.png`;
+      await writeFile(join(output, file), Buffer.from(shot.data, "base64"), { flag: "wx" });
+      captures.push({ frame: number, file });
+    }
+    await writeFile(join(output, ".deck-preview-capture-complete"), "", { flag: "wx" });
+    return { status: "completed", files: captures };
+  } catch (error) {
+    if (reserved) await rm(reserved, { recursive: true, force: true }).catch(() => undefined);
+    return {
+      status: "unavailable",
+      files: [],
+      message: error instanceof Error ? error.message : String(error),
+    };
   }
 }

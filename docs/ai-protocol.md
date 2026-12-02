@@ -37,6 +37,8 @@
 
 `preview-check` は保存済みの入力だけを対象にする。通常は変更フレームを `--frame` で絞る。プリアンブル、`%% style`、`.sty`、共通画像・素材を変更した場合は影響フレームを検査し、影響範囲を特定できなければデッキ全体を検査する。`--layout` は各対象フレームの先頭オーバーレイについて、部分組版画像を差し込む前の HTML をブラウザーで検査する。見た目を判断する場合は、同じ保存版の編集プレビューを目視し、PDF 組版画像と見比べる。目視できない場合は、その確認を未実施と報告する。GUI 操作が要件なら、診断だけで終えず対象を実際に操作して確認する。
 
+確認結果を短く渡すときは `deck verify <file> --layout --tectonic <path> --report <new-file> --json` を使う。`verify` の check は常に全デッキであり、画像の確認範囲とは独立している。実行中の保存を検出するため、入力 `.tex` と字面どおりのローカル `\input`（中括弧あり・なし）/ `\include`、`\usepackage` / `\RequirePackage`、Beamer theme（`templates/<dir>/` を含む）を再帰的に追跡する。マクロで動的に決まる依存や TeX 実行時の検索は追跡外なので、共通資材を変えたら保存後に verify をやり直す。初回、背景・フォント・共通設定の変更、影響範囲が確定できない変更では `preview-check --layout --capture <new-directory>` も全フレームで実行する。差分が明確な再確認だけは、`verify` を全体に実行した上で `preview-check --frame <addr> --layout --capture <new-directory>` によって対象フレームの画像を開く。capture は先頭オーバーレイ・部分組版画像なしの HTML なので、PDF、生ブロック、後続オーバーレイ、GUI 操作を確認したことにはならない。目視・PDF・GUI のそれぞれを未実施と成功から区別して報告する。
+
 既定の `--json` の `checks` は実行した検査名の配列である。`--layout --json` では各 `checks` に `completed` または `unavailable` の状態が入る。`completed` の診断は `diagnostics` に入り、情報診断だけでは編集を失敗扱いにしない。ブラウザー検査が `unavailable` の場合、エラー診断があっても終了コードは 3 になる。stdout の確定済み `diagnostics` と `checks[].message` の理由を報告する。入力・使用法などの操作失敗の JSON は stderr に出るため、stdout と stderr の両方を確認する。
 
 ## 3. アドレッシング(スライドの指し方)
@@ -61,7 +63,8 @@
 | `deck lint <file>` | 語彙・規則の検証(L001〜) | ソース位置付き指摘(text / `--json`) |
 | `deck format <file> --write` | 正規形化 | 差分の有無 |
 | `deck check <file> [--tectonic <path>] [--json]` | 実コンパイルによる検証 | lint、Overfull、キャンバスのはみ出し・重なりをフレームアドレスに割り付けて報告。入力・出力は変更しない |
-| `deck preview-check <file> [--frame <N\|LABEL\|label:LABEL>] [--layout] [--json]` | 保存済み HTML 編集プレビューの検証 | 描画・画像診断。`--layout` はブラウザーの画像、はみ出し、編集対象を検査 |
+| `deck verify <file> [--layout] [--tectonic <path>] [--report <file>] [--json]` | lint、全体 check、編集プレビュー検査を短く集約 | `--report` に既存 JSON の詳細を保存。`--layout` は全フレームのブラウザー検査 |
+| `deck preview-check <file> [--frame <N\|LABEL\|label:LABEL>] [--layout] [--capture <directory>] [--json]` | 保存済み HTML 編集プレビューの検証 | `--layout` はブラウザーの画像、はみ出し、編集対象を検査。`--capture` は対象フレームの PNG を保存 |
 | `deck snapshot <file> -o <directory> [--frame <N\|LABEL\|label:LABEL>]` | フレームの見た目の自己確認 | 実コンパイル PNG。出力先は新規ディレクトリ |
 | `deck export <file> --format pdf [-o <pdf>]` | PDF 出力を明示的に依頼された場合の書き出し | PDF(`-o` 省略時は入力の隣) |
 | `deck export <file> --format html [-o <directory>]` | HTML 出力を明示的に依頼された場合の書き出し | 静的 HTML |
@@ -217,6 +220,10 @@ description: >
 通常は .tex の作成・更新と必要な検証・報告で完了する。
 check の一時コンパイルと snapshot の画像確認は検証であり、成果物の書き出しとは別。
 内容量・レイアウトの変更時とキャンバス編集時の check 条件は維持する。
+
+全デッキに対する lint・check・プレビュー検査をまとめて確認する場合は `deck verify <file> --layout --report <new-file> --json` を使う。Tectonic のパスが必要なら `--tectonic <path>` を指定する。短い JSON の診断に重なりの情報診断も残る。必要なときだけ詳細レポートの該当項目を読む。ブラウザー検査を依頼していない場合は `--layout` を省ける。
+
+最初のレイアウト確認、背景・フォント・共通設定の変更、影響範囲が確定できない変更では `preview-check <file> --layout --capture <new-directory> --json` で全フレームの PNG を取得する。局所修正の再確認で対象が確定していれば `--frame <addr>` を加える。`capture.status` が `completed` で出力先に `.deck-preview-capture-complete` があるとき、`capture.files` の必要な PNG を開く。同じ保存版の PDF 組版画像と比較し、生ブロックや後続オーバーレイが関係する場合は実際の編集プレビューも確認する。画像取得と目視確認の状態をそれぞれ報告する。
 
 スタイル領域、プリアンブル、`.sty`、共通素材を変更した場合は影響フレームを検査し、範囲が分からなければデッキ全体を検査する。`--layout` は保存済み入力の先頭オーバーレイを、部分組版画像を差し込む前の HTML で検査する。`--layout --json` の `checks` と `diagnostics` を確認し、`unavailable` と診断なしを区別する。終了コード 3 でも stdout の確定済み診断と `checks[].message` の理由を報告する。入力・使用法などの操作エラーは stderr も確認する。未対応を示す情報診断だけで、PDF で有効な独自テーマや TeX 表現を失敗扱いにせず、その TeX を保持する。
 

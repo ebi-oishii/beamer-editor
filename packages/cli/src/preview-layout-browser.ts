@@ -12,6 +12,23 @@ const result = document.createElement("pre");
 result.id = "layout-result";
 result.hidden = true;
 document.body.append(result);
+const keepMounted = document.getElementById("capture-request") !== null;
+
+if (keepMounted) {
+  Object.assign(globalThis, {
+    async deckCaptureClip(index: number) {
+      const card = root.querySelectorAll(".slide-card")[index];
+      const slide = card?.querySelector(".slide-scale > .slide");
+      if (!slide) return null;
+      card?.scrollIntoView({ block: "center", behavior: "instant" });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      const { x, y, width, height } = slide.getBoundingClientRect();
+      return { x, y, width, height };
+    },
+  });
+}
 
 const dispose = mountPreview(
   root,
@@ -25,7 +42,7 @@ const dispose = mountPreview(
     moveCanvasElement() {},
     layoutChecked(_version, _assets, findings, complete = true) {
       result.textContent = JSON.stringify({ complete, findings });
-      if (complete) {
+      if (complete && !keepMounted) {
         dispose();
         document.body.replaceChildren(result);
       }
