@@ -59,6 +59,7 @@ async function browserExecutable(): Promise<string | undefined> {
 export async function inspectSavedPreview(
   input: string,
   deck: RenderedDeck,
+  captureDirectory?: string,
 ): Promise<BrowserLayout> {
   const browser = await browserExecutable();
   if (!browser)
@@ -97,7 +98,7 @@ export async function inspectSavedPreview(
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file: 'unsafe-inline'; font-src data:; img-src file: data:">
 <style>html,body,#app{margin:0;width:100%;height:100%}#app{display:flex}</style>
 <link rel="stylesheet" href="preview.css"></head>
-<body><div id="app"></div><script type="application/json" id="deck-input">${data}</script>
+<body><div id="app"></div>${captureDirectory ? '<meta id="capture-request">' : ""}<script type="application/json" id="deck-input">${data}</script>
 <script src="preview.js"></script></body></html>`,
     );
     return await chromiumLayoutResult(
@@ -105,6 +106,10 @@ export async function inspectSavedPreview(
       cwd,
       join(directory, "profile"),
       pathToFileURL(page).href,
+      undefined,
+      captureDirectory === undefined
+        ? undefined
+        : { directory: captureDirectory, frames: deck.frames.map((frame) => frame.index) },
     );
   } catch (error) {
     return {

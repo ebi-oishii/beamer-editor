@@ -4,11 +4,13 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -31,6 +33,7 @@ import {
   parsePreviewCheckArgs,
   parseSnapshotArgs,
   run,
+  writeVerificationReport,
 } from "../src/cli.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -293,7 +296,8 @@ describe("deck lint", () => {
         "  deck lint <file> [--json]           デッキを検査\n" +
         "  deck format <file> [--write] [--json]  デッキを正規化\n" +
         "  deck outline <file> [--json]        フレーム一覧を表示\n" +
-        "  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--json]  編集プレビューを検査\n" +
+        "  deck preview-check <file> [--frame <N|LABEL|label:LABEL>] [--layout] [--capture <directory>] [--json]  編集プレビューを検査\n" +
+        "  deck verify <file> [--layout] [--tectonic <path>] [--report <file>] [--json]  検査結果を短く集約\n" +
         "  deck check <file> [--tectonic <path>] [--json]  実コンパイルで検査\n" +
         "  deck snapshot <file> -o <directory> [--frame <N|LABEL|label:LABEL>] [--tectonic <path>] [--json]\n" +
         "  deck export <file> --format pdf [-o <file>] [--overwrite] [--tectonic <path>] [--json]\n" +
@@ -312,9 +316,58 @@ describe("deck preview-check", () => {
       input: "talk.tex",
       frame: "label:42",
       layout: true,
+      capture: undefined,
       json: true,
       error: undefined,
     });
+  });
+
+  it("requires layout before it accepts a new capture directory", () => {
+    expect(parsePreviewCheckArgs(["talk.tex", "--capture", "images"])).toMatchObject({
+      capture: "images",
+      error: "--capture には --layout を指定してください",
+    });
+    expect(parsePreviewCheckArgs(["talk.tex", "--layout", "--capture", "images"])).toMatchObject({
+      capture: "images",
+      layout: true,
+      error: undefined,
+    });
+  });
+
+  it("keeps completed findings when a capture transport is unavailable", async () => {
+    const input = join(ROOT, "fixtures/preview-phase3/layout.slide.tex");
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
+      status: "completed",
+      capture: { status: "unavailable", message: "capture write failed", files: [] },
+      findings: [{ code: "B001", frame: 2 }],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(
+          [
+            "preview-check",
+            input,
+            "--frame",
+            "damaged",
+            "--layout",
+            "--capture",
+            "new-images",
+            "--json",
+          ],
+          { inspectSavedPreview },
+        ),
+      ).toBe(EXIT_CODE.operationalFailure);
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+        checks: expect.arrayContaining([
+          expect.objectContaining({ name: "layout", status: "completed" }),
+        ]),
+        capture: { output: "new-images", status: "unavailable", files: [] },
+        diagnostics: [{ code: "B001", frame: { number: 2, label: "damaged" } }],
+      });
+    } finally {
+      stdout.mockRestore();
+    }
   });
 
   it("reports renderer diagnostics, missing images, and selected frames in JSON", async () => {
@@ -1489,6 +1542,124 @@ describe("deck snapshot", () => {
       expect(code).toBe(EXIT_CODE.operationalFailure);
       expect(JSON.parse(stderr).error).toEqual({ code: "E_INPUT", message });
       await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
+});
+
+describe("deck verify", () => {
+  it("removes only its own unfinished report and leaves an existing report alone", async () => {
+    const output = join(await temporaryDirectory(), "verify.json");
+    const writeFailure = new Error("disk full");
+    await expect(
+      writeVerificationReport(output, "partial", {
+        openFile: async (path, flags) => {
+          const handle = await open(path, flags);
+          return {
+            writeFile: async (contents) => {
+              await handle.writeFile(contents);
+              throw writeFailure;
+            },
+            close: () => handle.close(),
+          };
+        },
+        removeFile: unlink,
+      }),
+    ).rejects.toBe(writeFailure);
+    await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeVerificationReport(output, "complete");
+    expect(await readFile(output, "utf8")).toBe("complete");
+
+    const existing = join(await temporaryDirectory(), "existing.json");
+    await writeFile(existing, "keep", "utf8");
+    await expect(writeVerificationReport(existing, "replacement")).rejects.toMatchObject({
+      code: "EEXIST",
+    });
+    expect(await readFile(existing, "utf8")).toBe("keep");
+  });
+
+  it("keeps an unavailable layout reason compact and writes the full command outputs to its report", async () => {
+    const source = await fixture(
+      "verify.tex",
+      String.raw`\begin{document}\begin{frame}[label=one]{One}A\end{frame}\end{document}`,
+    );
+    const report = join(await temporaryDirectory(), "verify.json");
+    const message = `browser process stopped\n${"long diagnostics ".repeat(50)}`;
+    const inspectSavedPreview: NonNullable<CliDependencies["inspectSavedPreview"]> = async () => ({
+      status: "unavailable",
+      message,
+      findings: [],
+    });
+    const compileDeckFrames: NonNullable<CliDependencies["compileDeckFrames"]> = async () => ({
+      engineVersion: "test",
+      frames: [],
+      warnings: [],
+      layoutDiagnostics: [],
+    });
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source.path, "--layout", "--report", report, "--json"], {
+          inspectSavedPreview,
+          compileDeckFrames,
+        }),
+      ).toBe(EXIT_CODE.operationalFailure);
+      const compact = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+      expect(compact.checks).toContainEqual({
+        name: "preview",
+        status: "unavailable",
+        exitCode: 3,
+      });
+      expect(compact.previewChecks).toContainEqual({
+        name: "layout",
+        status: "unavailable",
+        scope: "html-without-fragments",
+        message: message.replace("\n", " ").slice(0, 240),
+      });
+      expect(compact.visual).toEqual({ status: "unreviewed", browserRequested: true });
+      const details = JSON.parse(await readFile(report, "utf8"));
+      expect(details.details.preview.stdout.checks).toContainEqual({
+        name: "layout",
+        status: "unavailable",
+        scope: "html-without-fragments",
+        message,
+      });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
+  it("keeps the TeX error code and lint diagnostic while omitting the long log from stdout", async () => {
+    const source = join(ROOT, "fixtures/validation-review/missing.slide.tex");
+    const report = join(await temporaryDirectory(), "verify.json");
+    const log = `Missing image\n${"XeTeX output ".repeat(100)}`;
+    const compileDeckFrames = async () => {
+      throw new PdfExportError("E_COMPILE", log, undefined, { texFailed: true });
+    };
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        await run(["verify", source, "--report", report, "--json"], { compileDeckFrames }),
+      ).toBe(2);
+      const output = String(stdout.mock.calls[0]?.[0]);
+      const compact = JSON.parse(output);
+      expect(compact.checks).toContainEqual({
+        name: "check",
+        status: "unavailable",
+        exitCode: 2,
+        error: { code: "E_COMPILE", message: log.replace("\n", " ").slice(0, 240) },
+      });
+      expect(compact.diagnostics).toContainEqual({
+        check: "check",
+        severity: "error",
+        code: "L004",
+        location: { line: 8, column: 3 },
+      });
+      expect(compact.visual).toEqual({ status: "unreviewed", browserRequested: false });
+      expect(output).not.toContain("XeTeX output ".repeat(30));
+      const details = JSON.parse(await readFile(report, "utf8"));
+      expect(details.details.check.stderr.error.message).toBe(log);
+    } finally {
+      stdout.mockRestore();
     }
   });
 });

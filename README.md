@@ -87,6 +87,8 @@ stdout が空で、エラーは stderr に出る(`--json` のときは `error.co
 pnpm --dir packages/cli deck preview-check talk.slide.tex
 pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro --json
 pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro --layout --json
+pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro --layout --capture preview-intro --json
+pnpm --silent --dir packages/cli deck verify talk.slide.tex --layout --tectonic /path/to/tectonic --report verification.json --json
 ```
 
 `--json` の出力を解析する場合は `pnpm --silent` で pnpm の実行ログを抑えます。CLI の終了コードはそのまま返ります。
@@ -94,6 +96,10 @@ pnpm --silent --dir packages/cli deck preview-check talk.slide.tex --frame intro
 `--frame` は `deck snapshot` と同じ `N`、label、`label:LABEL` を受け取ります。JSON は対象フレーム、診断コード、重大度、元ソースの行・列（1 始まり）、実行した検査と集計を stdout に出します。画像診断の `reference` は検査した画像パスです。文書全体に関わる診断の `frame` は `null` ですが、装飾画像には実際に選ばれたフレーム番号の `affectedFrames` を含め、`--frame` 時はそのフレームに使われるものだけを報告します。検査を完了した場合の終了コードは診断なし・情報のみが 0、警告が 1、診断エラーが 2 です。入出力・使用法のエラーでは 3 を返します。操作エラーの JSON は stderr に出ます。
 
 `--layout --json` の `checks` には各検査の `name` と `status` が入ります。ブラウザー検査には、この検査範囲を表す `scope: "html-without-fragments"` が入ります。`completed` はその範囲の検査を完了した状態で、検出した問題は `diagnostics` に入ります。ブラウザーを起動できない場合や、画像の読み込みが 30 秒の制限内に確定しないなど、検査を完了できない場合は `layout`・`image-load`・`overflow`・`editable-elements` が `unavailable` になり、理由は各 `checks[].message` として stdout に出ます。ブラウザーが確定した診断も `diagnostics` に含めて stdout に出力します。この場合はエラー診断があっても終了コード 3 を返します。入力・使用法などの操作エラーの JSON は stderr を確認します。
+
+`--capture <新規ディレクトリ>` は `--layout` と組み合わせ、検査を完了した編集プレビューの各対象フレームを PNG として保存します。全 PNG の保存後に `.deck-preview-capture-complete` が作られます。これは HTML の先頭オーバーレイかつ部分組版画像を差し込む前の表示です。初回確認、背景・フォント・共通設定の変更、影響範囲が不明な変更では全フレームを対象にします。差分が明確な再確認では `--frame` で対象を絞れます。PDF 組版、後続オーバーレイ、生ブロック、実際の GUI 操作は該当する手順で確認します。
+
+`deck verify` は lint、全デッキの `check`、編集プレビュー検査の実行状態と終了コードをまとめ、診断は重大度・コード・該当フレーム・位置を中心に出します。コマンド全体は 3（操作失敗）、2（検査エラー）、1（警告）、0（成功・情報のみ）の優先順で終了します。`--layout` は全フレームをブラウザー検査します。`--report <新規ファイル>` を付けると、各コマンドの stdout と stderr の JSON を詳細レポートに残します。目視で確認したフレームと PDF・GUI の確認状況は別に記録してください。
 
 ### デッキ編集スキルの生成
 
